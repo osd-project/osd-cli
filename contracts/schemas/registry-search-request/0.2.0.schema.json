@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://osd.dev/schemas/registry-search-request/0.2.0.schema.json",
+  "$comment": "JSON Schema representation of ARD v0.9 SearchRequest at commit 5fa2f5aef790b478319f6a3b43adf4661b0ed0e0.",
+  "title": "ARD registry search request",
+  "type": "object",
+  "required": ["query"],
+  "properties": {
+    "query": { "$ref": "#/$defs/searchQuery" },
+    "federation": { "type": "string", "enum": ["auto", "referrals", "none"], "default": "auto" },
+    "pageSize": { "type": "integer", "default": 10, "description": "Maximum number of search results to return." },
+    "pageToken": { "type": "string", "description": "Pagination token." }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "query": { "type": "object", "properties": { "text": { "type": "string", "description": "Natural language description that narrows the set by semantic relevance." }, "@context": { "oneOf": [{ "type": "string", "format": "uri" }, { "type": "object" }, { "type": "array" }], "description": "Optional JSON-LD context for namespaced filter terms." }, "filter": { "type": "object", "description": "Structured constraints whose keys are field paths and whose values are strings or arrays of strings.", "additionalProperties": { "oneOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] } } }, "additionalProperties": false },
+    "searchQuery": { "allOf": [{ "$ref": "#/$defs/query" }, { "type": "object", "required": ["text"] }] }
+  }
+}

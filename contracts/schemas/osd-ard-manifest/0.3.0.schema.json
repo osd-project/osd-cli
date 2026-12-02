@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://osd.dev/schemas/osd-ard-manifest/0.3.0.schema.json",
+  "title": "OSD ARD manifest",
+  "description": "An ARD v0.91 manifest whose entries conform to the OSD catalog-entry profile.",
+  "allOf": [
+    { "$ref": "https://osd.dev/schemas/ard-entry/0.3.0.schema.json#/$defs/ArdManifest" },
+    {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": { "$ref": "https://osd.dev/schemas/osd-catalog-entry/0.3.0.schema.json" }
+        }
+      }
+    }
+  ]
+}

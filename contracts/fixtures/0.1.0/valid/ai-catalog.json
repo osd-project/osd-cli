@@ -1,0 +1,21 @@
+{
+  "specVersion": "1.0",
+  "host": {
+    "displayName": "Example Support"
+  },
+  "entries": [
+    {
+      "identifier": "urn:air:example.com:support:assistant",
+      "displayName": "Example Support Assistant",
+      "type": "application/mcp-server-card+json",
+      "url": "https://support.example.com/.well-known/mcp-server-card.json",
+      "capabilities": ["osd.ask", "osd.resolve"],
+      "metadata": {
+        "osd": {
+          "brandName": "Example",
+          "brandDomain": "example.com"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://osd.dev/schemas/contract-manifest/0.2.0.schema.json",
+  "title": "OSD contract manifest",
+  "description": "Machine-readable identity of an immutable OSD contract set and its upstream ARD baseline.",
+  "type": "object",
+  "required": ["osdContractVersion", "ard", "aiCatalog"],
+  "properties": {
+    "osdContractVersion": { "const": "0.2.0" },
+    "ard": { "type": "object", "required": ["specificationVersion", "revision"], "properties": { "specificationVersion": { "const": "0.9" }, "revision": { "const": "5fa2f5aef790b478319f6a3b43adf4661b0ed0e0" } }, "additionalProperties": false },
+    "aiCatalog": { "type": "object", "required": ["specVersion"], "properties": { "specVersion": { "const": "1.0" } }, "additionalProperties": false }
+  },
+  "additionalProperties": false
+}

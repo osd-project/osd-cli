@@ -1,0 +1,14 @@
+{
+  "results": [
+    {
+      "identifier": "urn:air:example.com:support:assistant",
+      "displayName": "Example Support Assistant",
+      "type": "application/mcp-server-card+json",
+      "url": "https://support.example.com/api/mcp/server-card",
+      "@context": { "osd": "https://opensupport.directory/ns#" },
+      "osd:brandName": "Example",
+      "osd:brandDomain": "example.com",
+      "source": "https://registry.example.com/api/"
+    }
+  ]
+}

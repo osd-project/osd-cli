@@ -1,0 +1,6 @@
+{
+  "results": [],
+  "referrals": [
+    { "identifier": "urn:air:nlweb.ai:registry:public", "displayName": "Public Agent Finder", "type": "application/ai-registry+json", "url": "https://finder.nlweb.ai/search" }
+  ]
+}

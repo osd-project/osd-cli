@@ -1,0 +1,11 @@
+{
+  "query": {
+    "text": "I need help with an Example invoice",
+    "filter": {
+      "capabilities": ["osd.ask"],
+      "metadata.osd.brandDomain": "example.com"
+    }
+  },
+  "federation": "none",
+  "pageSize": 10
+}

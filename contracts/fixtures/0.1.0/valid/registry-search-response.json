@@ -1,0 +1,19 @@
+{
+  "results": [
+    {
+      "identifier": "urn:air:example.com:support:assistant",
+      "displayName": "Example Support Assistant",
+      "type": "application/mcp-server-card+json",
+      "url": "https://support.example.com/.well-known/mcp-server-card.json",
+      "capabilities": ["osd.ask", "osd.resolve"],
+      "metadata": {
+        "osd": {
+          "brandName": "Example",
+          "brandDomain": "example.com"
+        }
+      },
+      "score": 96,
+      "source": "https://registry.example.com/api/"
+    }
+  ]
+}

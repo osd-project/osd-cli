@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://osd.dev/schemas/osd-ai-catalog/0.1.0.schema.json",
+  "title": "OSD AI Catalog manifest",
+  "description": "An ARD v0.9 AI Catalog manifest whose entries conform to the OSD catalog-entry profile.",
+  "allOf": [
+    {
+      "$ref": "https://osd.dev/schemas/ard-ai-catalog/0.1.0.schema.json"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "https://osd.dev/schemas/osd-catalog-entry/0.1.0.schema.json"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "identifier": "urn:air:example.com:support:assistant",
+  "displayName": "Example Support Assistant",
+  "type": "application/mcp-server-card+json",
+  "url": "https://support.example.com/.well-known/mcp-server-card.json",
+  "description": "Customer support entry for Example.",
+  "capabilities": ["osd.ask", "osd.resolve"],
+  "representativeQueries": [
+    "How can I reset my password?",
+    "Where can I find my latest invoice?"
+  ],
+  "metadata": {
+    "osd": {
+      "brandName": "Example",
+      "brandDomain": "example.com"
+    },
+    "publisher": {
+      "region": "global"
+    }
+  }
+}

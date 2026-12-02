@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://osd.dev/schemas/osd-metadata/0.1.0.schema.json",
+  "title": "OSD catalog-entry metadata",
+  "description": "OSD-owned metadata nested under an ARD catalog entry's metadata.osd property.",
+  "type": "object",
+  "required": ["brandName", "brandDomain"],
+  "properties": {
+    "brandName": {
+      "type": "string",
+      "description": "Human-readable name of the brand represented by the support surface."
+    },
+    "brandDomain": {
+      "type": "string",
+      "description": "Canonical domain of the brand, used as its OSD identity and correlation key."
+    }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,14 @@
+{
+  "identifier": "urn:air:example.com:support:assistant",
+  "displayName": "Example Support Assistant",
+  "type": "application/mcp-server-card+json",
+  "url": "https://support.example.com/api/mcp/server-card",
+  "description": "Customer support entry for Example.",
+  "@context": { "osd": "https://opensupport.directory/ns#" },
+  "osd:brandName": "Example",
+  "osd:brandDomain": "example.com",
+  "representativeQueries": ["How can I reset my password?", "Where can I find my latest invoice?"],
+  "metadata": {
+    "publisher": "Example Support"
+  }
+}

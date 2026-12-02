@@ -1,0 +1,7 @@
+{
+  "query": {
+    "text": "I need support"
+  },
+  "pageSize": 10,
+  "contractVersion": "0.1.0"
+}

@@ -1,0 +1,922 @@
+# Publish @osd-project/osd-cli to public npm with npm trusted publishing (OIDC).
+#
+# When it runs: on every push to the main branch of osd-project/osd-cli (a
+# merged pull request), and by hand (workflow_dispatch) from main. The "plan"
+# job first asks npm whether the version in package.json is already published.
+# If it is (most merges do not bump the version), nothing else runs and nobody
+# is asked to approve anything. If it is not, "build" runs and a required
+# reviewer must approve the "publish" job in the "npm-publish" environment
+# before it gets an OIDC token. There is no release or tag trigger.
+#
+# Three jobs, separate on purpose: "plan" only reads the version from
+# package.json and asks npm; "build" installs, type-checks, tests and packs
+# without any OIDC permission; "publish" holds id-token: write but runs no
+# repository code, only the tarball that "build" verified. Dependency or test
+# code therefore never runs where the OIDC token exists.
+#
+# What it does: build packs the tarball once, validates the archive layout and
+# the manifest as npm itself reads it (package name, version, repository URL,
+# publishConfig, no tag key), uploads only the tarball and reports its sha256
+# as a job output. publish downloads the tarball, re-checks the sha256 and
+# repeats the same validation, checks that the version is not on npm yet, then
+# publishes that exact tarball. No npm token is stored or used:
+# npm exchanges the GitHub OIDC token for a short-lived publish credential, and
+# adds provenance to the published version.
+#
+# Requires an npm trusted publisher on the @osd-project/osd-cli package with:
+#   owner:        osd-project
+#   repository:   osd-cli
+#   workflow:     npm-publish.yml   (this file name, exactly)
+#   environment:  npm-publish
+# The package must exist on npm first: a one-time bootstrap (done outside this
+# file) publishes a 0.0.0 placeholder and registers the trusted publisher.
+# This workflow then publishes the real version, the one in package.json,
+# which is higher than 0.0.0 (see "Order of setup" below).
+#
+# All jobs are skipped in any repository other than osd-project/osd-cli and on
+# any ref other than main, so a copy of this file in another repository
+# cannot publish.
+#
+# Order of setup (settings this file cannot enforce are listed after it):
+#   1. Create the "npm-publish" environment (required reviewers, administrators
+#      cannot bypass, deployment branches limited to main) before anything can
+#      run: before the first push to main if the organization's GitHub plan
+#      enforces required reviewers on private repositories. If it does not,
+#      the initial run in step 2 creates the environment with no protection
+#      rules (a job that names a missing environment creates it); that is
+#      harmless while the repository is private, because nothing can be
+#      published yet, but set the protection rules right after the repository
+#      is made public, before the bootstrap and before any other push to main
+#      or run by hand.
+#   2. Push the initial commit. If Actions are enabled at that point, it
+#      starts a run (the version is not on npm yet): "plan" and "build" run,
+#      and "publish" either waits for approval or, if reviewers are not
+#      enforced, runs and stops at the dist-tag check because the package
+#      does not exist on npm yet. No trusted publisher is registered yet, so
+#      nothing can be published. Cancel or reject that run: a run waiting
+#      for approval blocks later publishes.
+#   3. Make the repository public (environment protection from step 1 in
+#      place), run the one-time bootstrap, and register the trusted publisher.
+#      The bootstrap publishes a 0.0.0 placeholder. If it needs a workflow
+#      merged to main, that merge is a push to main too: while the version is
+#      not on npm it starts another run, so reject that run as well.
+#   4. Within 2 days of registering the trusted publisher, publish the
+#      version in package.json by starting a run by hand. The 0.0.0
+#      placeholder does not block it. A run for a version that is already on
+#      npm stops at "plan".
+#
+# npm and repository settings this file cannot enforce (set them up by hand):
+#   - The npm trusted publisher must allow direct publishing with npm publish,
+#     not only staged publishing, and must keep "npm-publish" as its
+#     environment. Together with the environment's reviewers this is the real
+#     barrier: this file alone cannot stop a workflow edit that reaches main.
+#   - A new trusted publisher configuration must complete its first
+#     successful publish within 2 days, or it expires.
+#   - The npm-publish environment must be restricted to the main branch
+#     (deployment branches) in repository settings, on top of the job guard
+#     below, and have required reviewers. If "Prevent self-review" is on, a
+#     second reviewer is needed, because the person who merges is the actor
+#     of the run.
+#   - Branch protection on main must require a pull request with at least
+#     one approval, must not let administrators bypass it, and must block
+#     force pushes, so a workflow change cannot be pushed and run unreviewed.
+#
+# Reviewing a run: several runs can wait for the same version (every merge
+# between a version bump and its approval starts one). Approve the run for the
+# commit you want to ship and reject the others. A run that is older than the
+# newest published version is refused by the "dist-tag" check in "publish".
+#
+# Do not add an npm token or any other secret here.
+name: npm publish
+
+on:
+  # A merged pull request. The "plan" job stops the run early when the version
+  # in package.json is already on npm.
+  push:
+    branches: [main]
+  # By hand from main, for example to retry a run whose approval expired.
+  workflow_dispatch:
+    inputs:
+      dist_tag:
+        description: "npm dist-tag for a stable version. Prerelease versions always publish as next. A push to main uses latest."
+        type: choice
+        options:
+          - latest
+          - next
+        default: latest
+
+# No default permissions; each job asks for exactly what it needs.
+permissions: {}
+
+env:
+  EXPECTED_NAME: "@osd-project/osd-cli"
+  EXPECTED_REPO_URL: "git+https://github.com/osd-project/osd-cli.git"
+  NPM_REGISTRY: "https://registry.npmjs.org/"
+  MIN_NODE: "22.14.0"
+  MIN_NPM: "11.5.1"
+  ARTIFACT_NAME: osd-cli-tarball
+
+jobs:
+  # First and cheap: is the version in package.json already on npm? Most merges
+  # do not bump the version; for those nothing else runs (no build, no approval
+  # prompt). This job reads one file, installs nothing and has no OIDC
+  # permission. If it says "publish", "build" and the "publish" approval follow;
+  # "publish" checks again before it publishes.
+  plan:
+    name: Check whether the version needs publishing
+    # Skipped outside osd-project/osd-cli and off the main branch.
+    if: github.repository == 'osd-project/osd-cli' && github.ref == 'refs/heads/main'
+    # GitHub-hosted runner only.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      publish_needed: ${{ steps.check.outputs.publish_needed }}
+    steps:
+      - name: Checkout package.json only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: /package.json
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      # The decision is made on npm's JSON output: a 404 error object means
+      # "not there"; any other failure (network, 5xx, unparsable output) stops
+      # the job with the real output. The version is only used as data; it must
+      # look like a plain semver string, and the build job checks it properly.
+      - name: Is this version already on npm?
+        id: check
+        run: |
+          set -euo pipefail
+          VERSION="$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync("package.json", "utf8")).version))')"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: the version in package.json is not a plain semver string." >&2
+            exit 1
+          fi
+          WORK="$RUNNER_TEMP/osd-cli-plan"
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+          VIEW_RC=0
+          npm view "$EXPECTED_NAME@$VERSION" version --json --registry="$NPM_REGISTRY" > "$WORK/stdout.txt" 2> "$WORK/stderr.txt" || VIEW_RC=$?
+          STATE_RC=0
+          VIEW_RC="$VIEW_RC" VERSION="$VERSION" STDOUT_FILE="$WORK/stdout.txt" node -e '
+            const fs = require("fs");
+            const env = process.env;
+            let parsed;
+            try {
+              parsed = JSON.parse(fs.readFileSync(env.STDOUT_FILE, "utf8"));
+            } catch (e) {
+              process.exit(1);
+            }
+            if (env.VIEW_RC === "0" && parsed === env.VERSION) process.exit(10);
+            if (env.VIEW_RC !== "0" && parsed && parsed.error && parsed.error.code === "E404") process.exit(0);
+            process.exit(1);
+          ' || STATE_RC=$?
+          case "$STATE_RC" in
+            0)
+              echo "publish_needed=true" >> "$GITHUB_OUTPUT"
+              echo "$EXPECTED_NAME@$VERSION is not on npm yet: build and publish follow."
+              ;;
+            10)
+              echo "publish_needed=false" >> "$GITHUB_OUTPUT"
+              echo "$EXPECTED_NAME@$VERSION is already on npm: nothing to publish."
+              ;;
+            *)
+              echo "ERROR: could not tell whether $EXPECTED_NAME@$VERSION exists (npm exit code $VIEW_RC, not a clean E404). npm output:" >&2
+              cat "$WORK/stdout.txt" "$WORK/stderr.txt" >&2
+              exit 1
+              ;;
+          esac
+
+  build:
+    name: Build and verify tarball
+    needs: plan
+    # Skipped outside osd-project/osd-cli, off the main branch, and when the
+    # version is already on npm.
+    if: github.repository == 'osd-project/osd-cli' && github.ref == 'refs/heads/main' && needs.plan.outputs.publish_needed == 'true'
+    # GitHub-hosted runner only.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # No id-token here: nothing that runs in this job can get an OIDC token.
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.hash.outputs.sha256 }}
+      version: ${{ steps.verify.outputs.version }}
+      tarball: ${{ steps.hash.outputs.tarball }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No version input: pnpm/action-setup reads packageManager from
+      # package.json (pnpm@10.30.1).
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      # Node 24 because npm trusted publishing needs npm >= 11.5.1 and
+      # Node >= 22.14.0. The Node 22.19.0 in .nvmrc ships npm 10.x, which is
+      # too old; the Node 24 line ships npm 11.x. The next step fails the job
+      # if the npm that comes with the runner is still too old. No registry-url
+      # (it would write an npmrc that expects an auth token variable) and no cache
+      # (release builds should not restore cached state).
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Check Node and npm versions
+        run: |
+          set -euo pipefail
+          NPM_VERSION="$(npm --version)"
+          echo "node $(node --version), npm $NPM_VERSION"
+          NPM_VERSION="$NPM_VERSION" node -e '
+            const parse = (label, v) => {
+              const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(v || "");
+              if (!m) { console.error("Cannot parse " + label + " version: " + v); process.exit(2); }
+              return m.slice(1).map(Number);
+            };
+            const atLeast = (have, min) => {
+              for (let i = 0; i < 3; i++) {
+                if (have[i] > min[i]) return true;
+                if (have[i] < min[i]) return false;
+              }
+              return true;
+            };
+            const env = process.env;
+            let ok = true;
+            if (!atLeast(parse("node", process.versions.node), parse("MIN_NODE", env.MIN_NODE))) {
+              console.error("Node " + process.versions.node + " is older than " + env.MIN_NODE + "; npm trusted publishing needs " + env.MIN_NODE + " or newer.");
+              ok = false;
+            }
+            if (!atLeast(parse("npm", env.NPM_VERSION), parse("MIN_NPM", env.MIN_NPM))) {
+              console.error("npm " + env.NPM_VERSION + " is older than " + env.MIN_NPM + "; npm trusted publishing needs " + env.MIN_NPM + " or newer.");
+              ok = false;
+            }
+            process.exit(ok ? 0 : 1);
+          '
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+      # Build the tarball once. This is the file that gets verified, uploaded
+      # and published. pnpm pack runs the prepack build.
+      - name: Pack tarball
+        id: pack
+        run: |
+          set -euo pipefail
+          PACK_DIR="$RUNNER_TEMP/osd-cli-pack"
+          rm -rf "$PACK_DIR"
+          mkdir -p "$PACK_DIR"
+          pnpm pack --pack-destination "$PACK_DIR"
+          shopt -s nullglob
+          files=("$PACK_DIR"/*.tgz)
+          if [ "${#files[@]}" -ne 1 ]; then
+            echo "Expected exactly one .tgz in $PACK_DIR, found ${#files[@]}." >&2
+            exit 1
+          fi
+          echo "tarball=${files[0]}" >> "$GITHUB_OUTPUT"
+          echo "Packed ${files[0]}"
+
+      - name: Validate tarball and read manifest
+        id: verify
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/osd-cli-verify"
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+          # The tarball version must equal the version in the repository.
+          EXPECTED_VERSION="$(node -p "require(process.env.GITHUB_WORKSPACE + '/package.json').version")"
+          export EXPECTED_VERSION
+
+          # 1. Archive layout. npm unpacks the tarball with the first path
+          #    component stripped, so every entry must sit under package/ and
+          #    no two entries may map to the same file. Reject anything else
+          #    before reading any file from it. This check is deliberately
+          #    strict: ASCII-only names, no symlinks or hardlinks, no
+          #    backslashes. A future legitimate file with a non-ASCII name, or
+          #    a link that npm generates, fails here on purpose. The listing
+          #    format is checked for GNU tar (the runner) and bsdtar; the first
+          #    real run on the runner must be watched.
+          LC_ALL=C tar -tzf "$TARBALL" > "$WORK/names.txt"
+          LC_ALL=C tar -tvzf "$TARBALL" > "$WORK/verbose.txt"
+          NAMES_FILE="$WORK/names.txt" VERBOSE_FILE="$WORK/verbose.txt" node -e '
+            const fs = require("fs");
+            const env = process.env;
+            const lines = (p) => {
+              const t = fs.readFileSync(p, "utf8");
+              return (t.endsWith("\n") ? t.slice(0, -1) : t).split("\n");
+            };
+            const names = lines(env.NAMES_FILE);
+            const verbose = lines(env.VERBOSE_FILE);
+            const errs = [];
+            const bad = (m) => { if (errs.length < 20) errs.push(m); };
+            if (names.length === 1 && names[0] === "") bad("the archive is empty");
+            if (names.length !== verbose.length) {
+              bad("the plain listing has " + names.length + " entries but the verbose listing has " + verbose.length + " (unusual file names?)");
+            }
+            const seen = new Set();
+            let manifestCount = 0;
+            names.forEach((n, i) => {
+              const q = JSON.stringify(n);
+              if (/[^\x20-\x7e]/.test(n)) bad("entry " + q + " has a control or non-ASCII character");
+              if (n.includes("\\")) bad("entry " + q + " has a backslash");
+              if (n.startsWith("/")) bad("entry " + q + " is an absolute path");
+              if (!n.startsWith("package/")) bad("entry " + q + " is not under package/");
+              const parts = n.split("/");
+              parts.forEach((c, k) => {
+                if (c === ".." || c === ".") bad("entry " + q + " has a . or .. path component");
+                if (c === "" && k !== parts.length - 1) bad("entry " + q + " has an empty path component");
+              });
+              const norm = n.replace(/\/+$/, "");
+              if (seen.has(norm)) bad("entry " + q + " appears more than once");
+              seen.add(norm);
+              const v = verbose[i];
+              if (v === undefined) return;
+              const m = /^([-dlhcbps])[-rwxsStT]{9}[@+.]?(\s|$)/.exec(v);
+              if (!m) { bad("unrecognized verbose listing line for " + q); return; }
+              if (m[1] !== "-" && m[1] !== "d") bad("entry " + q + " is not a regular file or directory (type " + m[1] + ")");
+              if (!v.endsWith(n)) bad("verbose listing line does not end with the entry name " + q);
+              if (n === "package/package.json") {
+                manifestCount += 1;
+                if (m[1] !== "-") bad("package/package.json is not a regular file");
+              }
+            });
+            if (manifestCount !== 1) bad("expected exactly one package/package.json, found " + manifestCount);
+            if (errs.length) {
+              errs.forEach((e) => console.error("ERROR: archive check failed: " + e));
+              process.exit(1);
+            }
+            console.log("Archive layout ok: " + names.length + " entries, all under package/.");
+          '
+
+          # 2. Manifest. Read it with the pacote and semver bundled in the npm
+          #    that is on PATH: that is the code npm publish uses to read the
+          #    tarball. System tar and npm (node-tar) can disagree about odd
+          #    headers, so the layout check above is a second, separate
+          #    restriction and is never used to read the manifest. If pacote
+          #    cannot be found inside npm, the job fails; there is no fallback
+          #    to another copy. Only keys that change what npm publish does
+          #    are checked, not the whole manifest. Prints the version.
+          VERSION="$(
+            TARBALL="$TARBALL" NPM_CLI="$(command -v npm)" PACOTE_CACHE="$WORK/pacote-cache" node -e '
+              const fs = require("node:fs");
+              const path = require("node:path");
+              const assert = require("node:assert/strict");
+              const { createRequire } = require("node:module");
+              const env = process.env;
+              (async () => {
+                let pacote;
+                let semver;
+                try {
+                  if (!env.NPM_CLI) throw new Error("npm was not found on PATH");
+                  const cli = fs.realpathSync(env.NPM_CLI);
+                  const root = path.dirname(path.dirname(cli));
+                  assert.equal(cli, path.join(root, "bin", "npm-cli.js"), "unexpected npm layout: " + cli);
+                  const npmPkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+                  assert.equal(npmPkg.name, "npm", "not the npm package: " + root);
+                  const req = createRequire(cli);
+                  const bundled = (name) => {
+                    const resolved = fs.realpathSync(req.resolve(name));
+                    assert(resolved.startsWith(path.join(root, "node_modules") + path.sep), name + " is not bundled in " + root + ": " + resolved);
+                    return req(resolved);
+                  };
+                  pacote = bundled("pacote");
+                  semver = bundled("semver");
+                } catch (e) {
+                  console.error("ERROR: cannot load the pacote and semver bundled with npm (" + e.message + "). There is no fallback to another copy.");
+                  process.exit(1);
+                }
+                let m;
+                try {
+                  m = await pacote.manifest(fs.realpathSync(env.TARBALL), {
+                    fullMetadata: true,
+                    fullReadJson: true,
+                    ignoreScripts: true,
+                    cache: env.PACOTE_CACHE,
+                  });
+                } catch (e) {
+                  console.error("ERROR: npm (pacote) could not read the manifest of the tarball: " + e.message);
+                  process.exit(1);
+                }
+                const has = (k) => Object.prototype.hasOwnProperty.call(m, k);
+                const errs = [];
+                const bad = (x) => errs.push(x);
+                if (m.name !== env.EXPECTED_NAME) {
+                  bad("package name is " + JSON.stringify(m.name) + ", expected " + JSON.stringify(env.EXPECTED_NAME) + ".");
+                }
+                // npm normalizes versions (01.2.3 becomes 1.2.3), so the expected
+                // version itself must already be canonical, and must equal what
+                // npm reads. This also rejects build metadata (+...).
+                const expected = env.EXPECTED_VERSION;
+                if (semver.valid(expected) !== expected) {
+                  bad("expected version " + JSON.stringify(expected) + " is not canonical semver (no leading zeros, no build metadata).");
+                }
+                if (m.version !== expected) {
+                  bad("version is " + JSON.stringify(m.version) + " as npm reads it, expected " + JSON.stringify(expected) + ".");
+                }
+                const repoUrl = m.repository && m.repository.url;
+                if (repoUrl !== env.EXPECTED_REPO_URL) {
+                  bad("repository.url is " + JSON.stringify(repoUrl) + ", expected " + JSON.stringify(env.EXPECTED_REPO_URL) + ". npm rejects trusted publishes when it does not match the repository.");
+                }
+                // The legacy repositories key makes npm replace repository.
+                if (has("repositories")) bad("package.json has a top-level \"repositories\" key, which npm uses in place of repository.");
+                // publishConfig is merged into the npm config at publish time,
+                // so it must be exactly {"access":"public"}: no registry, proxy,
+                // TLS or tag keys. A missing publishConfig also fails.
+                const pc = m.publishConfig;
+                const pcOk = has("publishConfig") && pc !== null && typeof pc === "object" && !Array.isArray(pc) && Object.keys(pc).length === 1 && pc.access === "public";
+                if (!pcOk) {
+                  bad("publishConfig is " + (has("publishConfig") ? JSON.stringify(pc) : "missing") + ", it must be exactly {\"access\":\"public\"}.");
+                }
+                // A top-level tag key would override the --tag this workflow passes.
+                if (has("tag")) bad("package.json has a top-level \"tag\" key (" + JSON.stringify(m.tag) + "), which could override the dist-tag chosen by this workflow.");
+                if (has("private") && m.private !== false) bad("package.json has \"private\": " + JSON.stringify(m.private) + ".");
+                if (errs.length) {
+                  errs.forEach((x) => console.error("ERROR: " + x));
+                  process.exit(1);
+                }
+                console.log(m.version);
+              })().catch((e) => {
+                console.error("ERROR: " + e.message);
+                process.exit(1);
+              });
+            '
+          )"
+          echo "Verified $EXPECTED_NAME@$VERSION in $TARBALL"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      # The publish job recomputes this hash on the file it downloads.
+      - name: Hash tarball
+        id: hash
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: |
+          set -euo pipefail
+          SHA256="$(sha256sum "$TARBALL" | cut -d' ' -f1)"
+          NAME="$(basename "$TARBALL")"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "tarball=$NAME" >> "$GITHUB_OUTPUT"
+          echo "$SHA256  $NAME"
+
+      # Only the .tgz is uploaded. The publish job downloads this one artifact.
+      # The artifact expires after 3 days. If approval of the publish job takes
+      # longer, start a new run by hand from main (Actions, npm publish, Run
+      # workflow). Do not re-run the old run: "Re-run failed jobs" cannot
+      # restore the artifact, and "Re-run all jobs" rebuilds an old commit.
+      - name: Upload tarball
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ steps.pack.outputs.tarball }}
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: Publish to npm
+    needs: [plan, build]
+    # Repeated on purpose: do not rely on "needs" alone.
+    if: github.repository == 'osd-project/osd-cli' && github.ref == 'refs/heads/main' && needs.plan.outputs.publish_needed == 'true'
+    # Never run two publishes at once, and never cancel one that is running.
+    # Only this job is serialized, so no-op runs are never held up by a publish
+    # that is waiting for approval. GitHub keeps one running and one pending
+    # job per group: a newer pending publish cancels the older pending one, so
+    # a cancelled version is started again by hand. Runs can also finish in a
+    # different order than they were pushed; the dist-tag check below stops an
+    # older version from taking a tag from a newer one.
+    concurrency:
+      group: npm-publish
+      cancel-in-progress: false
+    # GitHub-hosted runner only: npm trusted publishing does not support
+    # self-hosted runners.
+    runs-on: ubuntu-latest
+    # Reviewer approval happens here, before this job gets its OIDC token.
+    environment: npm-publish
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # OIDC token for npm trusted publishing
+    # This job has no checkout, no install and runs no repository code.
+    steps:
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Check Node and npm versions
+        run: |
+          set -euo pipefail
+          NPM_VERSION="$(npm --version)"
+          echo "node $(node --version), npm $NPM_VERSION"
+          NPM_VERSION="$NPM_VERSION" node -e '
+            const parse = (label, v) => {
+              const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(v || "");
+              if (!m) { console.error("Cannot parse " + label + " version: " + v); process.exit(2); }
+              return m.slice(1).map(Number);
+            };
+            const atLeast = (have, min) => {
+              for (let i = 0; i < 3; i++) {
+                if (have[i] > min[i]) return true;
+                if (have[i] < min[i]) return false;
+              }
+              return true;
+            };
+            const env = process.env;
+            let ok = true;
+            if (!atLeast(parse("node", process.versions.node), parse("MIN_NODE", env.MIN_NODE))) {
+              console.error("Node " + process.versions.node + " is older than " + env.MIN_NODE + "; npm trusted publishing needs " + env.MIN_NODE + " or newer.");
+              ok = false;
+            }
+            if (!atLeast(parse("npm", env.NPM_VERSION), parse("MIN_NPM", env.MIN_NPM))) {
+              console.error("npm " + env.NPM_VERSION + " is older than " + env.MIN_NPM + "; npm trusted publishing needs " + env.MIN_NPM + " or newer.");
+              ok = false;
+            }
+            process.exit(ok ? 0 : 1);
+          '
+
+      - name: Download tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ runner.temp }}/osd-cli-download
+
+      # Check the downloaded file against what the build job reported, then
+      # validate the archive and its manifest again. Nothing from the artifact
+      # is trusted until these checks pass.
+      - name: Verify downloaded tarball
+        id: verify
+        env:
+          BUILD_SHA256: ${{ needs.build.outputs.sha256 }}
+          BUILD_VERSION: ${{ needs.build.outputs.version }}
+          BUILD_TARBALL: ${{ needs.build.outputs.tarball }}
+        run: |
+          set -euo pipefail
+          DL_DIR="$RUNNER_TEMP/osd-cli-download"
+
+          if ! printf '%s' "$BUILD_SHA256" | grep -Eq '^[0-9a-f]{64}$'; then
+            echo "ERROR: build job sha256 output is missing or malformed." >&2
+            exit 1
+          fi
+          if ! printf '%s' "$BUILD_TARBALL" | grep -Eq '^[A-Za-z0-9._-]+\.tgz$'; then
+            echo "ERROR: build job tarball name output is missing or malformed." >&2
+            exit 1
+          fi
+          shopt -s nullglob dotglob
+          entries=("$DL_DIR"/*)
+          if [ "${#entries[@]}" -ne 1 ] || [ "${entries[0]}" != "$DL_DIR/$BUILD_TARBALL" ] || [ ! -f "${entries[0]}" ]; then
+            echo "ERROR: expected exactly one file $DL_DIR/$BUILD_TARBALL, found ${#entries[@]} entries." >&2
+            ls -la "$DL_DIR" >&2 || true
+            exit 1
+          fi
+          TARBALL="$DL_DIR/$BUILD_TARBALL"
+
+          ACTUAL_SHA256="$(sha256sum "$TARBALL" | cut -d' ' -f1)"
+          if [ "$ACTUAL_SHA256" != "$BUILD_SHA256" ]; then
+            echo "ERROR: sha256 of the downloaded tarball is $ACTUAL_SHA256, the build job reported $BUILD_SHA256." >&2
+            exit 1
+          fi
+          echo "sha256 matches the build job: $ACTUAL_SHA256"
+
+          WORK="$RUNNER_TEMP/osd-cli-verify"
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+          # The tarball version must equal the version the build job reported.
+          EXPECTED_VERSION="$BUILD_VERSION"
+          export EXPECTED_VERSION
+
+          # 1. Archive layout. npm unpacks the tarball with the first path
+          #    component stripped, so every entry must sit under package/ and
+          #    no two entries may map to the same file. Reject anything else
+          #    before reading any file from it. This check is deliberately
+          #    strict: ASCII-only names, no symlinks or hardlinks, no
+          #    backslashes. A future legitimate file with a non-ASCII name, or
+          #    a link that npm generates, fails here on purpose. The listing
+          #    format is checked for GNU tar (the runner) and bsdtar; the first
+          #    real run on the runner must be watched.
+          LC_ALL=C tar -tzf "$TARBALL" > "$WORK/names.txt"
+          LC_ALL=C tar -tvzf "$TARBALL" > "$WORK/verbose.txt"
+          NAMES_FILE="$WORK/names.txt" VERBOSE_FILE="$WORK/verbose.txt" node -e '
+            const fs = require("fs");
+            const env = process.env;
+            const lines = (p) => {
+              const t = fs.readFileSync(p, "utf8");
+              return (t.endsWith("\n") ? t.slice(0, -1) : t).split("\n");
+            };
+            const names = lines(env.NAMES_FILE);
+            const verbose = lines(env.VERBOSE_FILE);
+            const errs = [];
+            const bad = (m) => { if (errs.length < 20) errs.push(m); };
+            if (names.length === 1 && names[0] === "") bad("the archive is empty");
+            if (names.length !== verbose.length) {
+              bad("the plain listing has " + names.length + " entries but the verbose listing has " + verbose.length + " (unusual file names?)");
+            }
+            const seen = new Set();
+            let manifestCount = 0;
+            names.forEach((n, i) => {
+              const q = JSON.stringify(n);
+              if (/[^\x20-\x7e]/.test(n)) bad("entry " + q + " has a control or non-ASCII character");
+              if (n.includes("\\")) bad("entry " + q + " has a backslash");
+              if (n.startsWith("/")) bad("entry " + q + " is an absolute path");
+              if (!n.startsWith("package/")) bad("entry " + q + " is not under package/");
+              const parts = n.split("/");
+              parts.forEach((c, k) => {
+                if (c === ".." || c === ".") bad("entry " + q + " has a . or .. path component");
+                if (c === "" && k !== parts.length - 1) bad("entry " + q + " has an empty path component");
+              });
+              const norm = n.replace(/\/+$/, "");
+              if (seen.has(norm)) bad("entry " + q + " appears more than once");
+              seen.add(norm);
+              const v = verbose[i];
+              if (v === undefined) return;
+              const m = /^([-dlhcbps])[-rwxsStT]{9}[@+.]?(\s|$)/.exec(v);
+              if (!m) { bad("unrecognized verbose listing line for " + q); return; }
+              if (m[1] !== "-" && m[1] !== "d") bad("entry " + q + " is not a regular file or directory (type " + m[1] + ")");
+              if (!v.endsWith(n)) bad("verbose listing line does not end with the entry name " + q);
+              if (n === "package/package.json") {
+                manifestCount += 1;
+                if (m[1] !== "-") bad("package/package.json is not a regular file");
+              }
+            });
+            if (manifestCount !== 1) bad("expected exactly one package/package.json, found " + manifestCount);
+            if (errs.length) {
+              errs.forEach((e) => console.error("ERROR: archive check failed: " + e));
+              process.exit(1);
+            }
+            console.log("Archive layout ok: " + names.length + " entries, all under package/.");
+          '
+
+          # 2. Manifest. Read it with the pacote and semver bundled in the npm
+          #    that is on PATH: that is the code npm publish uses to read the
+          #    tarball. System tar and npm (node-tar) can disagree about odd
+          #    headers, so the layout check above is a second, separate
+          #    restriction and is never used to read the manifest. If pacote
+          #    cannot be found inside npm, the job fails; there is no fallback
+          #    to another copy. Only keys that change what npm publish does
+          #    are checked, not the whole manifest. Prints the version.
+          VERSION="$(
+            TARBALL="$TARBALL" NPM_CLI="$(command -v npm)" PACOTE_CACHE="$WORK/pacote-cache" node -e '
+              const fs = require("node:fs");
+              const path = require("node:path");
+              const assert = require("node:assert/strict");
+              const { createRequire } = require("node:module");
+              const env = process.env;
+              (async () => {
+                let pacote;
+                let semver;
+                try {
+                  if (!env.NPM_CLI) throw new Error("npm was not found on PATH");
+                  const cli = fs.realpathSync(env.NPM_CLI);
+                  const root = path.dirname(path.dirname(cli));
+                  assert.equal(cli, path.join(root, "bin", "npm-cli.js"), "unexpected npm layout: " + cli);
+                  const npmPkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+                  assert.equal(npmPkg.name, "npm", "not the npm package: " + root);
+                  const req = createRequire(cli);
+                  const bundled = (name) => {
+                    const resolved = fs.realpathSync(req.resolve(name));
+                    assert(resolved.startsWith(path.join(root, "node_modules") + path.sep), name + " is not bundled in " + root + ": " + resolved);
+                    return req(resolved);
+                  };
+                  pacote = bundled("pacote");
+                  semver = bundled("semver");
+                } catch (e) {
+                  console.error("ERROR: cannot load the pacote and semver bundled with npm (" + e.message + "). There is no fallback to another copy.");
+                  process.exit(1);
+                }
+                let m;
+                try {
+                  m = await pacote.manifest(fs.realpathSync(env.TARBALL), {
+                    fullMetadata: true,
+                    fullReadJson: true,
+                    ignoreScripts: true,
+                    cache: env.PACOTE_CACHE,
+                  });
+                } catch (e) {
+                  console.error("ERROR: npm (pacote) could not read the manifest of the tarball: " + e.message);
+                  process.exit(1);
+                }
+                const has = (k) => Object.prototype.hasOwnProperty.call(m, k);
+                const errs = [];
+                const bad = (x) => errs.push(x);
+                if (m.name !== env.EXPECTED_NAME) {
+                  bad("package name is " + JSON.stringify(m.name) + ", expected " + JSON.stringify(env.EXPECTED_NAME) + ".");
+                }
+                // npm normalizes versions (01.2.3 becomes 1.2.3), so the expected
+                // version itself must already be canonical, and must equal what
+                // npm reads. This also rejects build metadata (+...).
+                const expected = env.EXPECTED_VERSION;
+                if (semver.valid(expected) !== expected) {
+                  bad("expected version " + JSON.stringify(expected) + " is not canonical semver (no leading zeros, no build metadata).");
+                }
+                if (m.version !== expected) {
+                  bad("version is " + JSON.stringify(m.version) + " as npm reads it, expected " + JSON.stringify(expected) + ".");
+                }
+                const repoUrl = m.repository && m.repository.url;
+                if (repoUrl !== env.EXPECTED_REPO_URL) {
+                  bad("repository.url is " + JSON.stringify(repoUrl) + ", expected " + JSON.stringify(env.EXPECTED_REPO_URL) + ". npm rejects trusted publishes when it does not match the repository.");
+                }
+                // The legacy repositories key makes npm replace repository.
+                if (has("repositories")) bad("package.json has a top-level \"repositories\" key, which npm uses in place of repository.");
+                // publishConfig is merged into the npm config at publish time,
+                // so it must be exactly {"access":"public"}: no registry, proxy,
+                // TLS or tag keys. A missing publishConfig also fails.
+                const pc = m.publishConfig;
+                const pcOk = has("publishConfig") && pc !== null && typeof pc === "object" && !Array.isArray(pc) && Object.keys(pc).length === 1 && pc.access === "public";
+                if (!pcOk) {
+                  bad("publishConfig is " + (has("publishConfig") ? JSON.stringify(pc) : "missing") + ", it must be exactly {\"access\":\"public\"}.");
+                }
+                // A top-level tag key would override the --tag this workflow passes.
+                if (has("tag")) bad("package.json has a top-level \"tag\" key (" + JSON.stringify(m.tag) + "), which could override the dist-tag chosen by this workflow.");
+                if (has("private") && m.private !== false) bad("package.json has \"private\": " + JSON.stringify(m.private) + ".");
+                if (errs.length) {
+                  errs.forEach((x) => console.error("ERROR: " + x));
+                  process.exit(1);
+                }
+                console.log(m.version);
+              })().catch((e) => {
+                console.error("ERROR: " + e.message);
+                process.exit(1);
+              });
+            '
+          )"
+          echo "Verified $EXPECTED_NAME@$VERSION in $TARBALL"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
+
+      # The version must not be on npm yet. The decision is made on npm's JSON
+      # output: a 404 error object means "not there"; any other failure
+      # (network, 5xx, unparsable output) stops the job with the real output.
+      - name: Check the version is not on npm yet
+        env:
+          VERSION: ${{ steps.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/osd-cli-view"
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+          VIEW_RC=0
+          npm view "$EXPECTED_NAME@$VERSION" version --json --registry="$NPM_REGISTRY" > "$WORK/stdout.txt" 2> "$WORK/stderr.txt" || VIEW_RC=$?
+          STATE_RC=0
+          VIEW_RC="$VIEW_RC" STDOUT_FILE="$WORK/stdout.txt" node -e '
+            const fs = require("fs");
+            const env = process.env;
+            let parsed;
+            try {
+              parsed = JSON.parse(fs.readFileSync(env.STDOUT_FILE, "utf8"));
+            } catch (e) {
+              process.exit(1);
+            }
+            if (env.VIEW_RC === "0" && parsed === env.VERSION) process.exit(10);
+            if (env.VIEW_RC !== "0" && parsed && parsed.error && parsed.error.code === "E404") process.exit(0);
+            process.exit(1);
+          ' || STATE_RC=$?
+          case "$STATE_RC" in
+            0)
+              echo "$EXPECTED_NAME@$VERSION is not on npm yet."
+              ;;
+            10)
+              echo "ERROR: $EXPECTED_NAME@$VERSION already exists on npm. Bump the version in package.json and merge it first." >&2
+              exit 1
+              ;;
+            *)
+              echo "ERROR: could not tell whether $EXPECTED_NAME@$VERSION exists (npm exit code $VIEW_RC, not a clean E404). npm output:" >&2
+              cat "$WORK/stdout.txt" "$WORK/stderr.txt" >&2
+              exit 1
+              ;;
+          esac
+
+      # A dist-tag must never move backwards, for example when an old run is
+      # approved or re-run after a newer version was published. Runs after the
+      # approval, inside the serialized job. The comparison uses the semver
+      # bundled with npm, like the manifest check. Any registry error fails the
+      # job. --prefer-online avoids npm's local cache.
+      - name: Check the dist-tag would not move backwards
+        id: tag
+        env:
+          VERSION: ${{ steps.verify.outputs.version }}
+          INPUT_DIST_TAG: ${{ inputs.dist_tag || 'latest' }}
+        run: |
+          set -euo pipefail
+          case "$INPUT_DIST_TAG" in
+            latest|next) ;;
+            *) echo "ERROR: dist_tag input must be latest or next, got: $INPUT_DIST_TAG" >&2; exit 1 ;;
+          esac
+          # Prerelease versions (X.Y.Z-tag.N) must never take latest.
+          if [[ "$VERSION" == *-* ]]; then
+            TAG="next"
+          else
+            TAG="$INPUT_DIST_TAG"
+          fi
+          WORK="$RUNNER_TEMP/osd-cli-tags"
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+          TAGS_RC=0
+          npm view "$EXPECTED_NAME" dist-tags --json --prefer-online --registry="$NPM_REGISTRY" > "$WORK/tags.json" 2> "$WORK/stderr.txt" || TAGS_RC=$?
+          if [ "$TAGS_RC" != "0" ]; then
+            echo "ERROR: could not read the dist-tags of $EXPECTED_NAME (npm exit code $TAGS_RC). npm output:" >&2
+            cat "$WORK/tags.json" "$WORK/stderr.txt" >&2
+            exit 1
+          fi
+          TAG="$TAG" TAGS_FILE="$WORK/tags.json" NPM_CLI="$(command -v npm)" node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const assert = require("node:assert/strict");
+            const { createRequire } = require("node:module");
+            const env = process.env;
+            let semver;
+            try {
+              if (!env.NPM_CLI) throw new Error("npm was not found on PATH");
+              const cli = fs.realpathSync(env.NPM_CLI);
+              const root = path.dirname(path.dirname(cli));
+              assert.equal(cli, path.join(root, "bin", "npm-cli.js"), "unexpected npm layout: " + cli);
+              const npmPkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+              assert.equal(npmPkg.name, "npm", "not the npm package: " + root);
+              const req = createRequire(cli);
+              const resolved = fs.realpathSync(req.resolve("semver"));
+              assert(resolved.startsWith(path.join(root, "node_modules") + path.sep), "semver is not bundled in " + root + ": " + resolved);
+              semver = req(resolved);
+            } catch (e) {
+              console.error("ERROR: cannot load the semver bundled with npm (" + e.message + "). There is no fallback to another copy.");
+              process.exit(1);
+            }
+            let tags;
+            try {
+              tags = JSON.parse(fs.readFileSync(env.TAGS_FILE, "utf8"));
+            } catch (e) {
+              console.error("ERROR: the dist-tags output is not JSON: " + e.message);
+              process.exit(1);
+            }
+            if (!tags || typeof tags !== "object" || Array.isArray(tags) || typeof tags.latest !== "string") {
+              console.error("ERROR: unexpected dist-tags for " + env.EXPECTED_NAME + ": " + JSON.stringify(tags));
+              process.exit(1);
+            }
+            const cur = tags[env.TAG];
+            if (cur === undefined) {
+              console.log("Dist-tag " + env.TAG + " is not set yet; publishing " + env.VERSION + " with it.");
+              process.exit(0);
+            }
+            if (typeof cur !== "string" || !semver.valid(cur)) {
+              console.error("ERROR: dist-tag " + env.TAG + " has an unexpected value: " + JSON.stringify(cur));
+              process.exit(1);
+            }
+            if (!semver.gt(env.VERSION, cur)) {
+              console.error("ERROR: dist-tag " + env.TAG + " is already at " + cur + "; refusing to move it to " + env.VERSION + ". Bump the version in package.json.");
+              process.exit(1);
+            }
+            console.log("Dist-tag " + env.TAG + " moves from " + cur + " to " + env.VERSION + ".");
+          '
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      # Publishes the tarball verified above, not a rebuild. Trusted publishing
+      # adds provenance by itself; --provenance makes the publish fail instead
+      # of silently skipping it if provenance cannot be generated.
+      - name: Publish tarball to npm
+        env:
+          TARBALL: ${{ steps.verify.outputs.tarball }}
+          VERSION: ${{ steps.verify.outputs.version }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # latest is the npm default, so --tag is left out for it. npm then
+          # also refuses, by itself, to publish an older version as latest.
+          ARGS=()
+          if [ "$TAG" = "next" ]; then
+            ARGS+=(--tag next)
+          elif [ "$TAG" != "latest" ]; then
+            echo "ERROR: unexpected dist-tag: $TAG" >&2
+            exit 1
+          fi
+          echo "Publishing $EXPECTED_NAME@$VERSION with dist-tag $TAG"
+          npm publish "$TARBALL" \
+            --access public \
+            ${ARGS[@]+"${ARGS[@]}"} \
+            --provenance \
+            --ignore-scripts \
+            --registry="$NPM_REGISTRY"
+
+      - name: Summary
+        env:
+          VERSION: ${{ steps.verify.outputs.version }}
+        run: |
+          {
+            echo "## Published ${EXPECTED_NAME}@${VERSION}"
+            echo ""
+            echo "Install with: \`npm install -g ${EXPECTED_NAME}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

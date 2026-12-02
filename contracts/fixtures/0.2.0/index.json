@@ -1,0 +1,17 @@
+{
+  "osdContractVersion": "0.2.0",
+  "fixtures": [
+    { "path": "valid/catalog-entry-url.json", "schema": "https://osd.dev/schemas/osd-catalog-entry/0.2.0.schema.json", "valid": true },
+    { "path": "valid/ai-catalog.json", "schema": "https://osd.dev/schemas/osd-ai-catalog/0.2.0.schema.json", "valid": true },
+    { "path": "valid/registry-search-request.json", "schema": "https://osd.dev/schemas/registry-search-request/0.2.0.schema.json", "valid": true },
+    { "path": "valid/registry-search-response.json", "schema": "https://osd.dev/schemas/registry-search-response/0.2.0.schema.json", "valid": true },
+    { "path": "valid/registry-search-response-referral.json", "schema": "https://osd.dev/schemas/registry-search-response/0.2.0.schema.json", "valid": true },
+    { "path": "valid/error-response.json", "schema": "https://osd.dev/schemas/error-response/0.2.0.schema.json", "valid": true },
+    { "path": "../../releases/0.2.0/manifest.json", "schema": "https://osd.dev/schemas/contract-manifest/0.2.0.schema.json", "valid": true },
+    { "path": "invalid/catalog-entry-missing-brand-domain.json", "schema": "https://osd.dev/schemas/osd-catalog-entry/0.2.0.schema.json", "valid": false },
+    { "path": "invalid/catalog-entry-nested-metadata.json", "schema": "https://osd.dev/schemas/osd-catalog-entry/0.2.0.schema.json", "valid": false },
+    { "path": "invalid/catalog-entry-url-and-data.json", "schema": "https://osd.dev/schemas/osd-catalog-entry/0.2.0.schema.json", "valid": false },
+    { "path": "invalid/registry-search-response-missing-score.json", "schema": "https://osd.dev/schemas/registry-search-response/0.2.0.schema.json", "valid": false },
+    { "path": "invalid/contract-manifest-wrong-ard-revision.json", "schema": "https://osd.dev/schemas/contract-manifest/0.2.0.schema.json", "valid": false }
+  ]
+}

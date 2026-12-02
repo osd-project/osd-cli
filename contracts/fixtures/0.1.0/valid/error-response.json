@@ -1,0 +1,4 @@
+{
+  "errorCode": "UNSUPPORTED_CONTRACT_VERSION",
+  "message": "The requested OSD contract version is not supported."
+}

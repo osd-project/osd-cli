@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://osd.dev/schemas/error-response/0.1.0.schema.json",
+  "$comment": "JSON Schema representation of the ARD v0.9 Error response at commit 5fa2f5aef790b478319f6a3b43adf4661b0ed0e0.",
+  "title": "ARD error response",
+  "type": "object",
+  "required": ["errorCode", "message"],
+  "properties": {
+    "errorCode": {
+      "type": "string",
+      "description": "Standard uppercase error classification code."
+    },
+    "message": {
+      "type": "string",
+      "description": "Human-readable explanation of the error."
+    }
+  }
+}

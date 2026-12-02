@@ -1,0 +1,10 @@
+{
+  "identifier": "urn:air:example.com:support:assistant",
+  "displayName": "Example Support Assistant",
+  "type": "application/mcp-server-card+json",
+  "url": "https://support.example.com/.well-known/mcp-server-card.json",
+  "data": {},
+  "@context": { "osd": "https://opensupport.directory/ns#" },
+  "osd:brandName": "Example",
+  "osd:brandDomain": "example.com"
+}

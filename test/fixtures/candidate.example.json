@@ -1,0 +1,21 @@
+{
+  "identifier": "urn:air:brand.example.com:support:mcp-server",
+  "displayName": "Example Support",
+  "type": "application/mcp-server-card+json",
+  "url": "https://brand.example.com/api/mcp/server-card",
+  "capabilities": ["osd.ask", "osd.resolve"],
+  "description": "Example brand support.",
+  "representativeQueries": ["how do I get support", "where is my order"],
+  "metadata": {
+    "osd": {
+      "brandName": "Example",
+      "brandDomain": "brand.example.com"
+    }
+  },
+  "score": 96,
+  "source": "https://registry.example.com/search",
+  "provenance": [{ "relation": "publishedFrom", "sourceId": "registry" }],
+  "warnings": ["resolver warning from a prior run"],
+  "conflicts": ["registry-b also lists a different entry"],
+  "verification": { "verdict": "unreachable", "detail": "stale annotation from a prior run" }
+}
