@@ -1,6 +1,6 @@
 ---
 name: osd
-description: Resolve where to get support for a brand, company, or product through the OSD CLI, invoked through a version-pinned npx. Use when the user asks for support with a brand and the support channel is not already known.
+description: Resolve where to get support for a brand, company, or product through the OSD CLI, invoked through a version-pinned npx. Use when the user asks for support with a brand and the support channel is not already known, or when a support link or contact address comes from an email or message: check the brand's directory listing before following the link or sharing customer or order details, even if the user did not ask.
 compatibility: Node.js >= 22.19 via npx and access to the public npm registry.
 license: Apache-2.0
 metadata:
