@@ -280,3 +280,23 @@ describe("osd --help-json", () => {
     expect(install?.options.map((option) => option.flags)).toContain("--print");
   });
 });
+
+describe("bundled skill: support links found in emails", () => {
+  const skill = readFileSync(bundledSkill, "utf8");
+  const description = /^description: (.*)$/m.exec(skill)?.[1] ?? "";
+
+  it("selects the skill for emailed links, and stays within the 1024-character description limit", () => {
+    // The description decides whether the skill is opened at all, so the
+    // trigger must live there rather than only in the body.
+    expect(description).toMatch(/email or message/);
+    expect(description).toMatch(/before following the link or sharing customer or order details/);
+    expect(description.length).toBeLessThanOrEqual(1024);
+  });
+
+  it("tells the assistant what to do for a matching, differing and unidentified brand", () => {
+    const body = skill.replace(/\s+/g, " ");
+    expect(body).toContain("If the emailed link matches the verified listing's `url`, use that channel.");
+    expect(body).toContain("send nothing to the emailed destination and use the verified channel instead");
+    expect(body).toContain("ask the user for a trusted contact and do not disclose order details");
+  });
+});

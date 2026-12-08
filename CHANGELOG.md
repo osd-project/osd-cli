@@ -4,6 +4,19 @@ All notable changes to `@osd-project/osd-cli` are documented here.
 
 Earlier versions were distributed privately as `@zendesk/osd-cli`. From the first public release the package is published on npm as `@osd-project/osd-cli`.
 
+## Unreleased
+
+### Changed
+
+- The OSD skill's activation description now covers support links and contact
+  addresses that arrive in an email or message. The assistant is prompted to
+  check the brand's directory listing before following such a link or sharing
+  customer or order details, even when the user did not ask for a check.
+- The skill body now says what to do with such a link: use it only if it
+  matches the verified listing, otherwise use the verified channel and send
+  nothing to the emailed destination, and ask the user for a trusted contact
+  when the brand cannot be verified.
+
 ## 0.8.3
 
 First public release. The package is now published on npm as `@osd-project/osd-cli` (earlier versions: `@zendesk/osd-cli`).
