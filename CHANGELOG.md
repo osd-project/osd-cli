@@ -4,6 +4,26 @@ All notable changes to `@osd-project/osd-cli` are documented here.
 
 Earlier versions were distributed privately as `@zendesk/osd-cli`. From the first public release the package is published on npm as `@osd-project/osd-cli`.
 
+## Unreleased
+
+### Changed
+
+- The vendored OSD contracts now come from the OSD specification repository,
+  `osd-project/open-service-directory` (commit `3def7fe`), instead of an
+  earlier private copy. `scripts/sync-contracts.sh` and `contracts/VENDORED.md`
+  name the new source.
+- **Breaking:** OSD 0.3.0 entries must use the `https://openservicedirectory.org/ns#`
+  namespace for `@context.osd`. Registry responses and brand manifests that
+  still use `https://opensupport.directory/ns#` no longer validate: `search`
+  reports a schema warning and exits 1, and `verify` reports `malformed`.
+- Schema `$id`s moved from `https://osd.dev/schemas/` to
+  `https://openservicedirectory.org/schemas/`.
+
+### Added
+
+- The `osd-directories` 0.1.0 schema (the registry directory format) and the
+  0.3.0 release `status.json`, from the same sync.
+
 ## 0.8.3
 
 First public release. The package is now published on npm as `@osd-project/osd-cli` (earlier versions: `@zendesk/osd-cli`).

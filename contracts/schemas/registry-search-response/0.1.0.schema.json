@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://osd.dev/schemas/registry-search-response/0.1.0.schema.json",
+  "$id": "https://openservicedirectory.org/schemas/registry-search-response/0.1.0.schema.json",
   "$comment": "OSD profile of the ARD v0.9 SearchResponse at commit 5fa2f5aef790b478319f6a3b43adf4661b0ed0e0. Catalog-entry fields use the OSD profile; the ARD response envelope, score, source, referrals, and pagination fields retain their upstream shapes.",
   "title": "OSD registry search response",
   "type": "object",
@@ -29,7 +29,7 @@
     "searchResultItem": {
       "allOf": [
         {
-          "$ref": "https://osd.dev/schemas/osd-catalog-entry/0.1.0.schema.json"
+          "$ref": "https://openservicedirectory.org/schemas/osd-catalog-entry/0.1.0.schema.json"
         },
         {
           "type": "object",

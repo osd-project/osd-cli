@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://osd.dev/schemas/osd-catalog-entry/0.1.0.schema.json",
+  "$id": "https://openservicedirectory.org/schemas/osd-catalog-entry/0.1.0.schema.json",
   "title": "OSD catalog entry",
   "description": "An ARD v0.9 catalog entry with required OSD namespaced metadata.",
   "allOf": [
     {
-      "$ref": "https://osd.dev/schemas/ard-ai-catalog/0.1.0.schema.json#/$defs/catalogEntry"
+      "$ref": "https://openservicedirectory.org/schemas/ard-ai-catalog/0.1.0.schema.json#/$defs/catalogEntry"
     },
     {
       "type": "object",
@@ -16,7 +16,7 @@
           "required": ["osd"],
           "properties": {
             "osd": {
-              "$ref": "https://osd.dev/schemas/osd-metadata/0.1.0.schema.json"
+              "$ref": "https://openservicedirectory.org/schemas/osd-metadata/0.1.0.schema.json"
             }
           },
           "additionalProperties": true

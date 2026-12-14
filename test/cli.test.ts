@@ -83,7 +83,7 @@ describe("CLI verify exit codes", () => {
     displayName: "Nope",
     type: "application/mcp-server-card+json",
     url: "https://nonexistent.invalid/api/mcp/server-card",
-    "@context": { osd: "https://opensupport.directory/ns#" },
+    "@context": { osd: "https://openservicedirectory.org/ns#" },
     "osd:brandName": "Nope",
     "osd:brandDomain": "nonexistent.invalid",
   });
