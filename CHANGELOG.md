@@ -12,10 +12,12 @@ Earlier versions were distributed privately as `@zendesk/osd-cli`. From the firs
   `osd-project/open-service-directory` (commit `3def7fe`), instead of an
   earlier private copy. `scripts/sync-contracts.sh` and `contracts/VENDORED.md`
   name the new source.
-- **Breaking:** OSD 0.3.0 entries must use the `https://openservicedirectory.org/ns#`
-  namespace for `@context.osd`. Registry responses and brand manifests that
-  still use `https://opensupport.directory/ns#` no longer validate: `search`
-  reports a schema warning and exits 1, and `verify` reports `malformed`.
+- OSD 0.3.0 entries now use `https://openservicedirectory.org/ns#` as the
+  canonical namespace for `@context.osd`. During migration, the retired
+  `https://opensupport.directory/ns#` spelling is accepted for validation and
+  treated as equivalent during brand verification. Input and output are not
+  rewritten; this compatibility alias will be removed after registry results
+  and brand manifests have migrated.
 - Schema `$id`s moved from `https://osd.dev/schemas/` to
   `https://openservicedirectory.org/schemas/`.
 

@@ -64,6 +64,17 @@ describe("compareEntries", () => {
     expect(compareEntries(CANDIDATE, reordered)).toEqual([]);
   });
 
+  it("treats the retired OSD namespace as equivalent without mutating either entry", () => {
+    const candidate = clone(OSD_030_CATALOG.entries[0]);
+    const brandEntry = clone(OSD_030_CATALOG.entries[0]);
+    candidate["@context"].osd = "https://opensupport.directory/ns#";
+
+    expect(compareEntries(candidate, brandEntry)).toEqual([]);
+    expect(compareEntries(brandEntry, candidate)).toEqual([]);
+    expect(candidate["@context"].osd).toBe("https://opensupport.directory/ns#");
+    expect(brandEntry["@context"].osd).toBe("https://openservicedirectory.org/ns#");
+  });
+
   it("flags a URL trailing-slash difference (no normalization)", () => {
     const brandEntry = clone(ENTRY);
     brandEntry.url = `${brandEntry.url}/`;
@@ -217,6 +228,21 @@ describe("runVerify", () => {
       kind: "verified",
       catalogUrl: "https://example.com/.well-known/ard.json",
     });
+  });
+
+  it.each(["candidate", "catalog"])("verifies when only the %s uses the retired namespace", async (legacySide) => {
+    const candidate = clone(OSD_030_CANDIDATE);
+    const catalog = clone(OSD_030_CATALOG);
+    if (legacySide === "candidate") {
+      candidate["@context"].osd = "https://opensupport.directory/ns#";
+    } else {
+      catalog.entries[0]["@context"].osd = "https://opensupport.directory/ns#";
+    }
+    stubCatalog(catalog);
+
+    const outcome = await runVerify({ candidate, contractVersion: "0.3.0", lookup: PUBLIC_LOOKUP });
+
+    expect(outcome.kind).toBe("verified");
   });
 
   it("uses the 0.1.0 metadata brand domain when a stray namespaced term is present", async () => {

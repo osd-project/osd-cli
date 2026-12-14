@@ -1,6 +1,7 @@
 import { fetchBrandCatalog, normalizeBrandDomain, type BrandCatalogOutcome, type LookupFn } from "./brand-catalog.js";
 import { ExitCode } from "./exit-codes.js";
 import {
+  normalizeLegacyOsdNamespace,
   schemasAvailable,
   supportsLocalContractVersion,
   validateCatalog,
@@ -159,13 +160,16 @@ function diffInto(path: string, registryValue: unknown, brandValue: unknown, out
  * catalog entry. An empty diff means the entries match. Only the
  * registry side is stripped of resolver annotations, and only for keys the
  * brand entry does not itself carry (see ANNOTATION_KEYS). Arrays compare as
- * multisets; objects compare key-order-free; no string normalization of any
- * kind (a trailing slash is a mismatch).
+ * multisets; objects compare key-order-free. The retired OSD namespace is an
+ * alias during migration; other strings are not normalized (a trailing slash
+ * is a mismatch).
  */
 export function compareEntries(registryEntry: unknown, brandEntry: unknown): DiffEntry[] {
   const out: DiffEntry[] = [];
   const brand = isPlainObject(brandEntry) ? brandEntry : undefined;
-  diffInto("", stripAnnotations(registryEntry as Record<string, unknown>, brand), brandEntry, out);
+  const registry = normalizeLegacyOsdNamespace(stripAnnotations(registryEntry as Record<string, unknown>, brand));
+  const normalizedBrand = normalizeLegacyOsdNamespace(brandEntry);
+  diffInto("", registry, normalizedBrand, out);
   return out;
 }
 

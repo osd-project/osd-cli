@@ -11,6 +11,47 @@ const addFormats = ((addFormatsImport as unknown as { default?: unknown }).defau
 
 export const DEFAULT_CONTRACT_VERSION = "0.3.0";
 
+const OSD_NAMESPACE = "https://openservicedirectory.org/ns#";
+const LEGACY_OSD_NAMESPACE = "https://opensupport.directory/ns#";
+const MAX_NAMESPACE_NORMALIZATION_DEPTH = 512;
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function normalizeNamespace(value: unknown, depth: number): unknown {
+  if (depth > MAX_NAMESPACE_NORMALIZATION_DEPTH) return value;
+  if (Array.isArray(value)) {
+    const normalized = value.map((item) => normalizeNamespace(item, depth + 1));
+    return normalized.some((item, index) => item !== value[index]) ? normalized : value;
+  }
+  if (!isObject(value)) return value;
+
+  let result: Record<string, unknown> | undefined;
+  for (const [key, child] of Object.entries(value)) {
+    const aliased =
+      key === "@context" && isObject(child) && child.osd === LEGACY_OSD_NAMESPACE
+        ? { ...child, osd: OSD_NAMESPACE }
+        : child;
+    const normalized = normalizeNamespace(aliased, depth + 1);
+    if (normalized !== child) {
+      result ??= { ...value };
+      result[key] = normalized;
+    }
+  }
+  return result ?? value;
+}
+
+/**
+ * Treat the retired OSD namespace as an alias without mutating parsed input.
+ * The original response is still what callers and output formatters receive.
+ * shortcut: retain this compatibility alias during migration, remove it once
+ * registry results and brand manifests have all moved to OSD_NAMESPACE.
+ */
+export function normalizeLegacyOsdNamespace(value: unknown): unknown {
+  return normalizeNamespace(value, 0);
+}
+
 const REQUIRED_OPERATION_SCHEMAS = ["registry-search-response", "error-response"];
 
 /** The catalog schema changes from ARD v0.9's AI Catalog to the OSD ARD v0.91 profile. */
@@ -120,7 +161,7 @@ function validateAgainst(schemaName: string, body: unknown, contractVersion: str
     };
   }
   const validate = getValidator(schemaName, contractVersion);
-  const valid = validate(body);
+  const valid = validate(normalizeLegacyOsdNamespace(body));
   if (valid) return { valid: true };
   return { valid: false, errors: formatErrors(validate.errors) };
 }
