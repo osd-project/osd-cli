@@ -50,6 +50,28 @@ Earlier versions were distributed privately as `@zendesk/osd-cli`. From the firs
 
 - The `osd-directories` 0.1.0 schema used to validate the well-known list.
 
+## Unreleased
+
+### Changed
+
+- The vendored OSD contracts now come from the OSD specification repository,
+  `osd-project/open-service-directory` (commit `3def7fe`), instead of an
+  earlier private copy. `scripts/sync-contracts.sh` and `contracts/VENDORED.md`
+  name the new source.
+- OSD 0.3.0 entries now use `https://openservicedirectory.org/ns#` as the
+  canonical namespace for `@context.osd`. During migration, the retired
+  `https://opensupport.directory/ns#` spelling is accepted for validation and
+  treated as equivalent during brand verification. Search responses and parsed
+  inputs are not rewritten; verification diffs use normalized values. This
+  compatibility alias will be removed after registry results and brand
+  manifests have migrated.
+- Schema `$id`s moved from `https://osd.dev/schemas/` to
+  `https://openservicedirectory.org/schemas/`.
+
+### Added
+
+- The 0.3.0 release `status.json`, from the same sync.
+
 ## 0.8.3
 
 First public release. The package is now published on npm as `@osd-project/osd-cli` (earlier versions: `@zendesk/osd-cli`).

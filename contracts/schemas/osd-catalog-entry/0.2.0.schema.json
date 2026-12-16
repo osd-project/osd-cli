@@ -1,10 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://osd.dev/schemas/osd-catalog-entry/0.2.0.schema.json",
+  "$id": "https://openservicedirectory.org/schemas/osd-catalog-entry/0.2.0.schema.json",
   "title": "OSD catalog entry",
   "description": "An ARD v0.9 catalog entry with required namespaced OSD brand terms.",
   "allOf": [
-    { "$ref": "https://osd.dev/schemas/ard-ai-catalog/0.2.0.schema.json#/$defs/catalogEntry" },
+    { "$ref": "https://openservicedirectory.org/schemas/ard-ai-catalog/0.2.0.schema.json#/$defs/catalogEntry" },
     {
       "type": "object",
       "required": ["@context", "osd:brandName", "osd:brandDomain"],
@@ -13,7 +13,7 @@
           "type": "object",
           "required": ["osd"],
           "properties": {
-            "osd": { "const": "https://opensupport.directory/ns#", "description": "Namespace for OSD extension terms." }
+            "osd": { "const": "https://openservicedirectory.org/ns#", "description": "Namespace for OSD extension terms." }
           },
           "additionalProperties": true
         },

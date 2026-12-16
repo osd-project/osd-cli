@@ -61,6 +61,20 @@ describe("OSD 0.3.0 contract fixtures", () => {
     expect(validateCatalogEntry(entry, "0.3.0")).toEqual({ valid: true });
   });
 
+  it("accepts the retired namespace in search responses, manifests, and entries", () => {
+    const response = readFixture("0.3.0", "valid/registry-search-response.json") as any;
+    const manifest = readFixture("0.3.0", "valid/ard.json") as any;
+    const entry = readFixture("0.3.0", "valid/catalog-entry-url.json") as any;
+    response.results[0]["@context"].osd = "https://opensupport.directory/ns#";
+    manifest.entries[0]["@context"].osd = "https://opensupport.directory/ns#";
+    entry["@context"].osd = "https://opensupport.directory/ns#";
+
+    expect(validateSearchResponse(response, "0.3.0")).toEqual({ valid: true });
+    expect(validateCatalog(manifest, "0.3.0")).toEqual({ valid: true });
+    expect(validateCatalogEntry(entry, "0.3.0")).toEqual({ valid: true });
+    expect(entry["@context"].osd).toBe("https://opensupport.directory/ns#");
+  });
+
   it.each(fixtureIndex.fixtures)("validates $path as $valid", (fixture) => {
     const schemaName = new URL(fixture.schema).pathname.split("/")[2];
     const document = JSON.parse(

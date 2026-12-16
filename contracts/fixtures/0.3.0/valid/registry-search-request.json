@@ -1,7 +1,7 @@
 {
   "query": {
     "text": "How can I reset my password?",
-    "@context": { "osd": "https://opensupport.directory/ns#" },
+    "@context": { "osd": "https://openservicedirectory.org/ns#" },
     "filter": { "osd:brandDomain": "example.com" }
   },
   "federation": "auto",

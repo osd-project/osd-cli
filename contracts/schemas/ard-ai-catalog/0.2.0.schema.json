@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://osd.dev/schemas/ard-ai-catalog/0.2.0.schema.json",
+  "$id": "https://openservicedirectory.org/schemas/ard-ai-catalog/0.2.0.schema.json",
   "$comment": "Unmodified representation of ARD v0.9 spec/schemas/ai-catalog.schema.json at commit 5fa2f5aef790b478319f6a3b43adf4661b0ed0e0.",
   "title": "AICatalogManifest",
   "description": "JSON Schema for the ai-catalog.json capability manifest, defining how AI artifacts are advertised.",

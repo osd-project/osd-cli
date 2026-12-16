@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://osd.dev/schemas/registry-search-request/0.1.0.schema.json",
+  "$id": "https://openservicedirectory.org/schemas/registry-search-request/0.1.0.schema.json",
   "$comment": "JSON Schema representation of ARD v0.9 SearchRequest at commit 5fa2f5aef790b478319f6a3b43adf4661b0ed0e0.",
   "title": "ARD registry search request",
   "type": "object",
