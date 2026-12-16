@@ -3,11 +3,23 @@ import { Command, CommanderError, InvalidArgumentError } from "commander";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
-import { DEFAULT_CONTRACT_VERSION } from "./contracts.js";
-import { formatHumanError, formatHumanSearchResponse, formatHumanVerifyOutcome, verdictName } from "./format.js";
+import { DEFAULT_CONTRACT_VERSION, schemasAvailable, supportsLocalContractVersion } from "./contracts.js";
+import { formatHumanError, formatHumanFederationResponse, formatHumanSearchResponse, formatHumanVerifyOutcome, verdictName } from "./format.js";
 import { ExitCode, exitCodeForErrorCode } from "./exit-codes.js";
 import { parsePageSize } from "./request.js";
-import { runSearch } from "./search.js";
+import {
+  DIRECTORY_TIMEOUT_MS,
+  WellKnownRegistryError,
+  fetchWellKnownRegistries,
+  firstVerified,
+  runDirectorySearch,
+  type DirectorySearchOutcome,
+  type FanOutSearchOutcome,
+  type WellKnownRegistries,
+} from "./registries.js";
+import { runSearch, type SearchOutcome } from "./search.js";
+import type { FederationCandidate } from "./federation.js";
+import type { SearchResultItem } from "./format.js";
 import { checkTargetVerified } from "./connect-gate.js";
 import { extractBrandDomain, exitCodeForVerification, runVerify, renderDiffValue, verifySearchResults } from "./verify.js";
 import { resolveEndpoint } from "./resolve-endpoint.js";
@@ -37,13 +49,6 @@ import {
 import { buildHelpJson } from "./help.js";
 import { installSkill, listBundledSkills, skillStatus, uninstallSkill } from "./skill.js";
 
-/**
- * Default target used when neither --target nor OSD_REGISTRY_URL is provided.
- * Points at the production OSD directory. Use --target or OSD_REGISTRY_URL
- * to point at staging during development.
- */
-const DEFAULT_TARGET = "https://directory.zendesk.com";
-
 const program = new Command();
 
 // By default, Commander calls process.exit(1) directly for any parse-time
@@ -62,12 +67,14 @@ program.name("osd").description("Command-line client for the OSD discovery contr
 // It is a program-level option, so it precedes the subcommand:
 // `osd --allow-private-addresses mcp ...`.
 program
+  .option("--allow-local-registry", "allow an explicitly selected HTTP or HTTPS loopback registry")
   .option(
     "--allow-private-addresses",
     "also connect to loopback, private, and link-local addresses, to test a local deployment (same as OSD_ALLOW_PRIVATE=1)",
   )
   .hook("preAction", () => {
     if (program.opts().allowPrivateAddresses === true) process.env.OSD_ALLOW_PRIVATE = "1";
+    if (program.opts().allowLocalRegistry === true) process.env.OSD_ALLOW_LOCAL_REGISTRY = "1";
   });
 
 function parsePageSizeOption(value: string): number {
@@ -85,10 +92,10 @@ program
   .argument("<query>", "natural-language search text")
   .option(
     "-t, --target <url>",
-    "base URL of the registry or resolver to query (or set OSD_REGISTRY_URL)",
-    process.env.OSD_REGISTRY_URL ?? DEFAULT_TARGET,
+    "query only this registry or resolver instead of every well-known directory (or set OSD_REGISTRY_URL)",
+    process.env.OSD_REGISTRY_URL,
   )
-  .option("--json", "print the raw JSON response instead of a human-readable summary", false)
+  .option("--json", "print the registry or federation JSON response instead of a human-readable summary", false)
   .option(
     "--contract-version <version>",
     "exact OSD contract version to request",
@@ -96,14 +103,13 @@ program
   )
   .option(
     "--federation <mode>",
-    "federation mode: auto, referrals, or none",
-    "auto",
+    "federation mode: auto, referrals, or none (directory fan-out always uses none)",
   )
   .option("--page-size <n>", "maximum number of results to return", parsePageSizeOption)
   .option("--page-token <token>", "pagination token from a previous response")
   .option(
     "--verify",
-    "verify every result against its brand domain's published catalog (structural match); the exit code reflects the worst verdict",
+    "verify every result against its brand domain's published catalog (structural match); directory search keeps its search exit status",
     false,
   )
   .option(
@@ -112,38 +118,75 @@ program
     (value: string, previous: string[] = []) => [...previous, value],
   )
   .action(async (query: string, opts) => {
-    if (!opts.target) {
-      // An empty OSD_REGISTRY_URL falls through here -- Commander keeps the
-      // explicit empty string rather than substituting the default.
-      console.error("Error: --target is required (or set OSD_REGISTRY_URL).");
+    if (opts.target === "") {
+      console.error("Error: --target must not be empty.");
       process.exitCode = ExitCode.Usage;
       return;
     }
-    if (!["auto", "referrals", "none"].includes(opts.federation)) {
+    if (opts.federation !== undefined && !["auto", "referrals", "none"].includes(opts.federation)) {
       console.error(`Error: --federation must be one of auto, referrals, none (got "${opts.federation}").`);
       process.exitCode = ExitCode.Usage;
       return;
     }
+    if (!opts.target && (opts.federation === "auto" || opts.federation === "referrals")) {
+      console.error("Error: --federation auto/referrals requires --target; well-known directory search always uses federation=none.");
+      process.exitCode = ExitCode.Usage;
+      return;
+    }
 
+    if (!opts.target && opts.pageSize !== undefined && (opts.pageSize < 1 || opts.pageSize > 100)) {
+      console.error("Error: directory search --page-size must be between 1 and 100.");
+      process.exitCode = ExitCode.Usage;
+      return;
+    }
+    if (!opts.target && program.opts().allowLocalRegistry === true) {
+      console.error("Warning: --allow-local-registry only applies to an explicitly selected --target.");
+    }
     let filters: string[] | undefined = opts.filter;
     try {
-      const outcome = await runSearch({
-        target: opts.target,
+      const searchOptions = {
         text: query,
         filters,
-        federation: opts.federation,
+        federation: opts.target ? (opts.federation ?? "auto") : "none",
         pageSize: opts.pageSize,
         pageToken: opts.pageToken,
         contractVersion: opts.contractVersion,
-      });
+        allowLocalRegistry: opts.allowLocalRegistry ?? false,
+      };
+      let outcome: FanOutSearchOutcome | DirectorySearchOutcome;
+      if (opts.target) {
+        outcome = await runSearch({ ...searchOptions, target: opts.target });
+      } else if (!schemasAvailable()) {
+        // Local problems first, so they keep their exit code instead of
+        // waiting on (or failing with) the well-known list.
+        outcome = { kind: "schemasMissing" };
+      } else if (!supportsLocalContractVersion(opts.contractVersion)) {
+        outcome = { kind: "unsupportedContractVersion", contractVersion: opts.contractVersion };
+      } else {
+        let wellKnown: WellKnownRegistries;
+        try {
+          wellKnown = await fetchWellKnownRegistries();
+        } catch (error) {
+          console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+          process.exitCode = error instanceof WellKnownRegistryError ? error.exitCode : ExitCode.Unreachable;
+          return;
+        }
+        outcome = await runDirectorySearch(wellKnown, searchOptions);
+        if (outcome.kind === "success" && "federation" in outcome) {
+          for (const warning of outcome.federation.warnings) console.error(`Warning: ${warning}`);
+        }
+      }
 
       switch (outcome.kind) {
         case "success": {
-          let verifyExitCode: ExitCode = ExitCode.Success;
-          if (opts.verify) {
-            await verifySearchResults(outcome.response.results, opts.contractVersion);
-            verifyExitCode = exitCodeForVerification(outcome.response.results);
+          if ("federation" in outcome) {
+            if (opts.verify) await verifyFederationCandidates(outcome.federation.results, outcome.federation.updates, opts.contractVersion);
+            if (opts.json) console.log(JSON.stringify(outcome.federation, null, 2));
+            else console.log(formatHumanFederationResponse(outcome.federation));
+            process.exitCode = ExitCode.Success;
+            return;
           }
+          if (opts.verify) await verifySearchResults(outcome.response.results, opts.contractVersion);
           if (outcome.validation.length > 0) {
             console.error("Warning: response did not validate against the pinned contract schema:");
             for (const issue of outcome.validation) console.error(`  ${issue}`);
@@ -155,7 +198,13 @@ program
           } else {
             console.log(formatHumanSearchResponse(outcome.response));
           }
-          process.exitCode = outcome.validation.length > 0 ? ExitCode.GeneralError : verifyExitCode;
+          // Keep the explicit-target contract: verification verdicts map to
+          // their established exit codes. Federation search intentionally
+          // keeps search status independent and uses not_checked annotations.
+          const verificationExit = opts.verify && opts.target !== undefined
+            ? exitCodeForVerification(outcome.response.results)
+            : ExitCode.Success;
+          process.exitCode = outcome.validation.length > 0 ? ExitCode.GeneralError : verificationExit;
           return;
         }
         case "error": {
@@ -185,6 +234,11 @@ program
         case "unreachable": {
           console.error(`Error: ${outcome.message}`);
           process.exitCode = ExitCode.Unreachable;
+          return;
+        }
+        case "allFailed": {
+          console.error(`Error: ${outcome.message}`);
+          process.exitCode = outcome.exitCode;
           return;
         }
       }
@@ -225,6 +279,36 @@ async function stdinHasData(): Promise<boolean> {
     }
   }
   return false;
+}
+
+/** Verify a whole federation page with one deadline; unfinished checks are explicit. */
+async function verifyFederationCandidates(
+  results: FederationCandidate[],
+  updates: FederationCandidate[],
+  contractVersion: string,
+): Promise<void> {
+  const candidates = [...results, ...updates];
+  const clones = candidates.map((candidate) => ({
+    ...candidate.entry,
+    score: candidate.score ?? 0,
+    source: candidate.source ?? candidate.sourceRegistries[0] ?? "",
+  })) as SearchResultItem[];
+  const pending = verifySearchResults(clones, contractVersion).catch(() => undefined);
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    pending,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, 10_000);
+      timer.unref?.();
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
+  candidates.forEach((candidate, index) => {
+    candidate.verification = clones[index].verification ?? {
+      verdict: "not_checked",
+      detail: "verification did not finish before the 10 second deadline",
+    };
+  });
 }
 
 function candidateBrandDomain(candidate: unknown, contractVersion: string): string | null {
@@ -410,8 +494,8 @@ mcp
   .argument("<target>", "server-card URL or streamable-http endpoint URL")
   .option(
     "-t, --target <url>",
-    "base URL of the OSD directory the target is verified against with --verify (or set OSD_REGISTRY_URL)",
-    process.env.OSD_REGISTRY_URL ?? DEFAULT_TARGET,
+    "base URL of the one OSD directory the target is verified against with --verify, instead of any well-known directory (or set OSD_REGISTRY_URL)",
+    process.env.OSD_REGISTRY_URL,
   )
   .option("--verify", "verify the target against the directory and the brand's own manifest before connecting; connect only if verification passes", false)
   .option("--call <tool>", "call the named tool instead of listing the server's tools")
@@ -420,7 +504,7 @@ mcp
   .option("--no-auth", "never start a sign-in flow; report auth-required and stop")
   .option("--login", "start a fresh sign-in, preferring advertised device authorization (also works in non-interactive shells)", false)
   .option("--resolve-only", "print the resolved endpoint URL and stop -- no connection, no auth (for handing to a client's own MCP configuration)", false)
-  .action(async (target: string, opts: { target: string; call?: string; args?: string; json: boolean; auth: boolean; login: boolean; resolveOnly: boolean; verify: boolean }) => {
+  .action(async (target: string, opts: { target: string; call?: string; args?: string; json: boolean; auth: boolean; login: boolean; resolveOnly: boolean; verify: boolean; allowLocalRegistry?: boolean }) => {
     if (opts.login && (!opts.auth || opts.resolveOnly)) {
       console.error("Error: --login cannot be combined with --no-auth or --resolve-only.");
       process.exitCode = ExitCode.Usage;
@@ -454,22 +538,44 @@ mcp
     }
 
     if (opts.verify) {
-      if (!opts.target) {
-        // An empty OSD_REGISTRY_URL falls through here -- Commander keeps the
-        // explicit empty string rather than substituting the default.
-        console.error("Error: --target is required (or set OSD_REGISTRY_URL).");
+      if (opts.target === "") {
+        console.error("Error: --target must not be empty.");
         process.exitCode = ExitCode.Usage;
         return;
       }
 
       // Verify-before-connect, opt-in: the
-      // target must be listed in the directory and brand-verified before any
-      // resolution, connection, or --resolve-only handoff. The only bypass is
+      // target must be listed in a directory and brand-verified before any
+      // resolution, connection, or --resolve-only handoff. Without --target,
+      // any well-known directory may vouch for it. The only bypass is
       // an explicit interactive confirmation; non-interactive runs refuse.
-      const gate = await checkTargetVerified(target, {
-        registry: opts.target,
-        contractVersion: DEFAULT_CONTRACT_VERSION,
-      });
+      let directories: { registry: string; searchUrl?: string; signal?: AbortSignal; strict?: boolean; allowLocalRegistry?: boolean }[];
+      try {
+        if (opts.target) {
+          directories = [{ registry: opts.target, allowLocalRegistry: opts.allowLocalRegistry ?? false }];
+        } else {
+          const wellKnown = await fetchWellKnownRegistries();
+          for (const entry of wellKnown.skipped) console.error(`Warning: well-known list entry skipped -- ${entry}`);
+          directories = wellKnown.endpoints.map((endpoint) => ({
+            registry: endpoint,
+            searchUrl: endpoint,
+            signal: AbortSignal.timeout(DIRECTORY_TIMEOUT_MS),
+            strict: true,
+          }));
+        }
+      } catch (error) {
+        console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = error instanceof WellKnownRegistryError ? error.exitCode : ExitCode.Unreachable;
+        return;
+      }
+      const { gate, index } = await firstVerified(
+        directories.map((directory) =>
+          checkTargetVerified(target, { ...directory, contractVersion: DEFAULT_CONTRACT_VERSION }),
+        ),
+      );
+      if (gate.kind === "verified" && !opts.target) {
+        console.error(`Verified by ${directories[index].registry}`);
+      }
       if (gate.kind === "refused") {
         if (process.stderr.isTTY && process.stdin.isTTY) {
           console.error(`Refusing to connect: ${gate.message}`);

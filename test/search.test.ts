@@ -41,6 +41,22 @@ describe("runSearch", () => {
     },
   );
 
+  it("posts to a complete searchUrl as-is, without appending /search", async () => {
+    const fetchMock = vi.fn(async () => jsonResponse(200, { results: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const searchUrl = "https://registry.example.com/v2/query";
+    await runSearch({ target: searchUrl, searchUrl, text: "support", contractVersion: "0.1.0" });
+    expect(String(fetchMock.mock.calls[0][0])).toBe(searchUrl);
+  });
+
+  it("does not follow redirects for directory search POSTs", async () => {
+    const fetchMock = vi.fn(async () => jsonResponse(200, { results: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const searchUrl = "https://registry.example.com/v2/query";
+    await runSearch({ target: searchUrl, searchUrl, text: "support", contractVersion: "0.1.0" });
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: "POST", redirect: "error" });
+  });
+
   it("returns a success outcome for a conformant response and posts to <target>/search", async () => {
     const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
       expect(String(url)).toBe("http://localhost:4000/search");
@@ -169,7 +185,7 @@ describe("runSearch", () => {
     }
   });
 
-  it("returns validation warnings when the declared response contract version is not local", async () => {
+  it("keeps direct-target responses lenient about an unknown declared version", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () =>
@@ -192,9 +208,7 @@ describe("runSearch", () => {
     expect(outcome.kind).toBe("success");
     if (outcome.kind === "success") {
       expect(outcome.contractVersion).toBe("9.9.9");
-      expect(outcome.validation).toEqual([
-        'no local "registry-search-response" schema for contract version 9.9.9',
-      ]);
+      expect(outcome.validation).toEqual([]);
     }
   });
 

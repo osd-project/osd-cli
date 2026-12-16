@@ -167,6 +167,11 @@ export function validateContractDocument(
   return validateAgainst(schemaName, body, contractVersion);
 }
 
+/** Validates the independent registry-directory format, not an OSD search release. */
+export function validateDirectoryDocument(body: unknown): ValidationResult {
+  return validateAgainst("osd-directories", body, "0.1.0");
+}
+
 /**
  * Validates a verify candidate against the pinned `osd-catalog-entry` schema
  * (ARD entry + required namespaced OSD brand terms).
