@@ -361,8 +361,8 @@ function annotationFor(outcome: VerifyOutcome): VerificationAnnotation {
  * Annotates every search result with a `verification` object (attached to the
  * result data itself, so both human and --json output carry it). Fetches one
  * catalog per distinct (normalized) brandDomain, in parallel, and parses it
- * once per domain. Never throws; the search command maps the worst verdict
- * onto its exit code via exitCodeForVerification.
+ * once per domain. Never throws; explicit-target search maps the worst
+ * verdict onto its exit code via exitCodeForVerification.
  */
 export async function verifySearchResults(
   results: SearchResultItem[],
@@ -417,8 +417,8 @@ export async function verifySearchResults(
 }
 
 /**
- * Maps per-result verification annotations to the `search --verify` exit
- * code: the worst verdict wins -- mismatch (6, definitive conflict) over
+ * Maps per-result verification annotations to the explicit-target
+ * `search --verify` exit code: the worst verdict wins -- mismatch (6, definitive conflict) over
  * no_match (5) over the inconclusive-or-broken verdicts unreachable, invalid
  * and malformed (1). No results, or all verified, stays Success.
  */

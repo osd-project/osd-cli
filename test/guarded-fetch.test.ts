@@ -6,14 +6,30 @@ import { generate } from "selfsigned";
 import { createGuardedFetch } from "../src/guarded-fetch.js";
 import { resolveEndpoint } from "../src/resolve-endpoint.js";
 import { fetchBrandCatalog } from "../src/brand-catalog.js";
+import { fetchWellKnownRegistries, runFanOutSearch } from "../src/registries.js";
+import { checkTargetVerified } from "../src/connect-gate.js";
+import { resolvePublicAddresses } from "../src/net-guard.js";
 
 const PUBLIC = "93.184.216.34";
+const DIRECTORY_BODY = JSON.stringify({
+  schemaVersion: "0.1.0",
+  updatedAt: "2026-01-01T00:00:00Z",
+  registries: [{
+    id: "directory",
+    name: "Directory",
+    operator: { id: "operator", name: "Operator", url: "https://operator.example" },
+    searchEndpoint: "https://directory.example/search",
+    status: "active",
+  }],
+});
 
 describe("guarded connections", () => {
   let server: Server;
   let port: number;
   let cert: string;
   let redirect = false;
+  let redirectLocation = "https://other.example.com/catalog";
+  let responseBody = "{}";
   let requests = 0;
   let dialed: string[];
 
@@ -22,8 +38,8 @@ describe("guarded connections", () => {
     cert = pems.cert;
     server = createServer({ key: pems.private, cert }, (_req, res) => {
       requests++;
-      if (redirect) res.writeHead(302, { location: "https://other.example.com/catalog" }).end();
-      else res.writeHead(200, { "content-type": "application/json" }).end("{}");
+      if (redirect) res.writeHead(302, { location: redirectLocation }).end();
+      else res.writeHead(200, { "content-type": "application/json" }).end(responseBody);
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     port = (server.address() as { port: number }).port;
@@ -36,6 +52,8 @@ describe("guarded connections", () => {
       vi.stubEnv(name, undefined);
     }
     redirect = false;
+    redirectLocation = "https://other.example.com/catalog";
+    responseBody = "{}";
     requests = 0;
     dialed = [];
     const connectPlaintext = net.connect;
@@ -98,6 +116,54 @@ describe("guarded connections", () => {
     expect(lookup).toHaveBeenCalledTimes(1);
     expect(dialed).toEqual([PUBLIC]);
     expect(requests).toBe(1);
+  });
+
+  it("directory list and fan-out refuse a DNS answer that changes to private", async () => {
+    responseBody = DIRECTORY_BODY;
+    let calls = 0;
+    const lookup = vi.fn(async () => ++calls <= 3 ? [PUBLIC] : ["10.0.0.1"]);
+    const list = await fetchWellKnownRegistries("https://list.example/list.json", lookup);
+    const result = await runFanOutSearch(list.endpoints, { text: "q", contractVersion: "0.3.0" }, 1000, list.active, lookup);
+    expect(result.outcome).toMatchObject({ kind: "allFailed", exitCode: 4 });
+    expect(requests).toBe(1);
+    expect(dialed).toEqual([PUBLIC]);
+  });
+
+  it("mcp --verify guards the directory connection after its preflight", async () => {
+    const lookup = vi.fn(async () => lookup.mock.calls.length === 1 ? [PUBLIC] : ["10.0.0.1"]);
+    const preflight = await resolvePublicAddresses(new URL("https://directory.example/search"), lookup);
+    expect(preflight.ok).toBe(true);
+    const outcome = await checkTargetVerified("https://brand.example.com/mcp", {
+      registry: "https://directory.example",
+      searchUrl: "https://directory.example/search",
+      contractVersion: "0.3.0",
+      strict: true,
+      directoryLookup: lookup,
+    });
+    expect(outcome).toMatchObject({ kind: "refused", exitCode: 4 });
+    expect(requests).toBe(0);
+    expect(dialed).toEqual([]);
+  });
+
+  it("directory connections dial only the public member of a mixed DNS answer", async () => {
+    responseBody = DIRECTORY_BODY;
+    const lookup = vi.fn(async () => [PUBLIC, "10.0.0.1"]);
+    const list = await fetchWellKnownRegistries("https://list.example/list.json", lookup);
+    expect(list.endpoints).toEqual(["https://directory.example/search"]);
+    expect(dialed).toEqual([PUBLIC]);
+    expect(requests).toBe(1);
+  });
+
+  it.each(["GET", "POST"])("redirect:error refuses a same-origin %s redirect", async (method) => {
+    redirect = true;
+    redirectLocation = "/catalog";
+    const guarded = createGuardedFetch(async () => [PUBLIC]);
+    try {
+      await expect(guarded.fetchFn("https://brand.example.com/catalog", { method, redirect: "error" })).rejects.toThrow();
+      expect(requests).toBe(1);
+    } finally {
+      await guarded.close();
+    }
   });
 
   it.each(["GET", "POST"])("manual %s never connects to a redirect hop", async (method) => {

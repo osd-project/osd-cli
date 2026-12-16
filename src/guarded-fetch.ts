@@ -259,7 +259,7 @@ export function createGuardedFetch(
     const method = (requestInit.method ?? "GET").toUpperCase();
     const headers = new Headers(requestInit.headers);
     const stateful = !(method === "GET" || method === "HEAD") || CREDENTIAL_HEADERS.some((name) => headers.has(name));
-    if (!stateful || requestInit.redirect === "manual") return send(url, requestInit);
+    if (!stateful || requestInit.redirect === "manual" || requestInit.redirect === "error") return send(url, requestInit);
 
     for (let redirects = 0; ; redirects++) {
       const response = await send(url, { ...requestInit, redirect: "manual" });

@@ -38,6 +38,7 @@ export async function startStack(
   const authDir = path.join(scratch, "auth");
   const osd = new OsdCli(inject("osdEntry"), {
     OSD_REGISTRY_URL: registry.url,
+    OSD_ALLOW_LOCAL_REGISTRY: "1",
     NODE_EXTRA_CA_CERTS: tls.caFile,
     OSD_AUTH_DIR: authDir,
   });

@@ -1,4 +1,6 @@
 import type { LookupFn } from "./brand-catalog.js";
+import { createGuardedFetch } from "./guarded-fetch.js";
+import type { AddressLookup } from "./net-guard.js";
 import { ExitCode } from "./exit-codes.js";
 import { runSearch } from "./search.js";
 import { runVerify } from "./verify.js";
@@ -21,7 +23,19 @@ export type GateOutcome =
 export interface GateOptions {
   /** Base URL of the OSD directory to look the target up in. */
   registry: string;
+  /** Complete search URL from the well-known list; overrides `{registry}/search`. */
+  searchUrl?: string;
+  /** Deadline for the directory lookup (not the brand check, which has its own). */
+  signal?: AbortSignal;
   contractVersion: string;
+  /** Well-known directory responses must validate and declare the requested version. */
+  strict?: boolean;
+  /** Explicit CLI opt-in for a loopback --target. */
+  allowLocalRegistry?: boolean;
+  /** Test seam for the directory connection's DNS lookup. */
+  directoryLookup?: AddressLookup;
+  /** Optional injected directory fetch; production well-known checks use guarded-fetch. */
+  fetchFn?: typeof fetch;
   lookup?: LookupFn;
 }
 
@@ -35,17 +49,32 @@ function refused(message: string, exitCode: ExitCode): GateOutcome {
  * or a directory that cannot answer -- is a refusal.
  */
 export async function checkTargetVerified(target: string, options: GateOptions): Promise<GateOutcome> {
-  const outcome = await runSearch({
-    target: options.registry,
-    // The contract requires non-empty text; the exact-url filter is what
-    // selects here, so scoring against the URL-as-text is irrelevant.
-    text: target,
-    filters: [`url=${target}`, "type=application/mcp-server-card+json"],
-    contractVersion: options.contractVersion,
-    // The gate's guarantee is "listed in THIS directory" -- a federated
-    // peer's curation must not satisfy it (and can cause false ambiguity).
-    federation: "none",
-  });
+  // A well-known search URL is remote input. Pin its DNS policy to the actual
+  // socket, just like the default search fan-out; explicit targets retain their
+  // existing fetch behavior.
+  const guarded = options.searchUrl !== undefined && options.fetchFn === undefined
+    ? createGuardedFetch(options.directoryLookup)
+    : undefined;
+  let outcome: Awaited<ReturnType<typeof runSearch>>;
+  try {
+    outcome = await runSearch({
+      target: options.registry,
+      searchUrl: options.searchUrl,
+      signal: options.signal,
+      fetchFn: options.fetchFn ?? guarded?.fetchFn,
+      // The contract requires non-empty text; the exact-url filter is what
+      // selects here, so scoring against the URL-as-text is irrelevant.
+      text: target,
+      filters: [`url=${target}`, "type=application/mcp-server-card+json"],
+      contractVersion: options.contractVersion,
+      allowLocalRegistry: options.allowLocalRegistry,
+      // The gate's guarantee is "listed in THIS directory" -- a federated
+      // peer's curation must not satisfy it (and can cause false ambiguity).
+      federation: "none",
+    });
+  } finally {
+    if (guarded !== undefined) await guarded.close().catch(() => undefined);
+  }
 
   switch (outcome.kind) {
     case "success":
@@ -75,6 +104,14 @@ export async function checkTargetVerified(target: string, options: GateOptions):
         "the directory could not confirm the target: this build is missing its embedded contract schemas -- reinstall @osd-project/osd-cli.",
         ExitCode.GeneralError,
       );
+  }
+
+  if (options.strict && (outcome.validation.length > 0 || outcome.contractVersion !== options.contractVersion)) {
+    const reason =
+      outcome.validation.length > 0
+        ? `response did not validate against the contract: ${outcome.validation[0]}`
+        : `response declared contract version ${outcome.contractVersion ?? "(missing)"}, expected ${options.contractVersion}`;
+    return refused(`the directory could not confirm the target: ${reason}`, ExitCode.GeneralError);
   }
 
   const results = outcome.response.results;
