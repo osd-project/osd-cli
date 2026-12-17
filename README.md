@@ -110,13 +110,14 @@ osd update [--check] [--json]
 
 | Option | Description | Default |
 | --- | --- | --- |
-| `-t, --target <url>` | Base URL of the registry or resolver to query. Can also be set via `OSD_REGISTRY_URL`. | `https://directory.zendesk.com` |
-| `--json` | Print the raw JSON response instead of a human-readable summary. | `false` |
+| `-t, --target <url>` | Query only this registry or resolver. Can also be set via `OSD_REGISTRY_URL`. | every `active` registry in `https://openservicedirectory.org/.well-known/osd-registries.json`, queried in parallel and combined round-robin |
+| `--json` | Print the registry response for `--target`, or the `osd-cli-federation` 0.1.0 response for directory search. | `false` |
 | `--contract-version <version>` | Exact OSD contract version to request (sent as `OSD-Accept-Contract-Version`). Pass `0.1.0` for registries that still serve it. | `0.3.0` |
-| `--federation <mode>` | `auto`, `referrals`, or `none`. | `auto` |
-| `--page-size <n>` | Maximum number of results to return. | *(registry default)* |
-| `--page-token <token>` | Pagination token from a previous response. | — |
-| `--verify` | Verify every result against its brand domain's published catalog and annotate each with a `verification` object. The exit code reflects the worst verdict. | `false` |
+| `--federation <mode>` | `auto`, `referrals`, or `none` for a selected registry. Directory search always uses `none`. | `auto` with `--target`; `none` otherwise |
+| `--page-size <n>` | Maximum number of results to return (1–100 for directory search). | 20 for directory search; registry default with `--target` |
+| `--page-token <token>` | Opaque continuation token. Directory tokens expire after one hour and are bound to the query and directory revision. | — |
+| `--allow-local-registry` | Allow an explicitly selected HTTP or HTTPS loopback registry. | `false` |
+| `--verify` | Verify every result against its brand domain's published catalog and annotate each with a `verification` object. Explicit targets retain verdict exit codes; directory search preserves search status and uses `not_checked` for unfinished checks. | `false` |
 | `--filter <key=value>` | Structured filter, repeatable. Repeated keys become an array. | — |
 
 ### Examples
@@ -124,13 +125,13 @@ osd update [--check] [--json]
 Search a locally running registry:
 
 ```bash
-osd search "airline baggage support" --target http://localhost:4000
+osd search "airline baggage support" --target http://localhost:4000 --allow-local-registry
 ```
 
 Same query, machine-readable output for scripting or CI:
 
 ```bash
-osd search "airline baggage support" --target http://localhost:4000 --json
+osd search "airline baggage support" --target http://localhost:4000 --allow-local-registry --json
 ```
 
 Filter by brand domain (the OSD `0.3.0` brand term):
@@ -138,6 +139,7 @@ Filter by brand domain (the OSD `0.3.0` brand term):
 ```bash
 osd search "invoice help" \
   --target http://localhost:4000 \
+  --allow-local-registry \
   --filter "osd:brandDomain=brand.example.com"
 ```
 
@@ -145,14 +147,25 @@ Point at a target without repeating `--target` on every call:
 
 ```bash
 export OSD_REGISTRY_URL=http://localhost:4000
-osd search "invoice help"
+osd search "invoice help" --allow-local-registry
 ```
 
-Run against the built-in default (the production OSD directory) with no flags:
+Run against every well-known OSD directory with no flags. Results are combined
+round-robin, preserving each registry's ordering; identical entries are merged
+and conflicting entries are reported. A directory that fails, takes longer than
+10 seconds, or returns an invalid response is skipped with a warning. Directory
+JSON includes coverage, warnings, conflicts, updates, and an optional continuation
+token:
 
 ```bash
 osd search "northstar devices"
 ```
+
+The well-known list URL can be overridden for testing with
+`OSD_WELL_KNOWN_URL`. The list and its endpoints must be valid HTTPS directory
+records. Entries pointing at private or loopback addresses are skipped unless
+private addresses are allowed, so a local list also needs `OSD_ALLOW_PRIVATE=1`;
+a throwaway TLS certificate can be trusted with `NODE_EXTRA_CA_CERTS`.
 
 List the tools a verified candidate's server offers:
 
@@ -171,7 +184,7 @@ MCP options:
 
 | Option | Description |
 | --- | --- |
-| `-t, --target <url>` | Base URL of the OSD directory the target is verified against with `--verify`. Can also be set via `OSD_REGISTRY_URL`. Defaults to `https://directory.zendesk.com`. |
+| `-t, --target <url>` | Base URL of the OSD directory the target is verified against with `--verify`. Can also be set via `OSD_REGISTRY_URL`. Defaults to any `active` well-known directory vouching for the target. |
 | `--verify` | Verify the target against the directory and the brand's own manifest before connecting; connect only if verification passes, or if you explicitly confirm in an interactive run. |
 | `--call <tool>` | Call the named tool instead of listing the server's tools. |
 | `--args <json>` | Tool arguments as a JSON object (only meaningful with `--call`). |
@@ -385,7 +398,7 @@ Re-verify one saved candidate (a single catalog entry, not the whole search
 response):
 
 ```bash
-osd search "shoe repair" --json | jq '.results[0]' | osd verify
+osd search "shoe repair" --json | jq '.results[0].entry' | osd verify
 osd verify --candidate candidate.json --json
 ```
 
@@ -429,14 +442,18 @@ and is `null` for the other verdicts.
 
 ## Behavior
 
-- The CLI sends `POST <target>/search` with a JSON body conformant to
-  `contracts/schemas/registry-search-request`.
-- It never chooses a candidate on the caller's behalf: every result and every
-  referral the target returns is printed, in the order received.
-- A successful JSON response is validated against the pinned
+- With `--target`, the CLI sends `POST <target>/search` with a JSON body
+  conformant to `contracts/schemas/registry-search-request`. Without a target,
+  it loads the well-known directory list and posts to each active entry's
+  complete `searchEndpoint`, without appending `/search`.
+- It never chooses a candidate on the caller's behalf. Explicit-target results
+  retain the target's order; directory results are merged round-robin and
+  include source registries, conflicts, and coverage information.
+- An explicit-target JSON response is validated against the pinned
   `contracts/schemas/registry-search-response` schema before being printed;
-  a mismatch is reported as a warning on stderr and exits nonzero so scripts
-  can distinguish it from a conformant success.
+  a mismatch is reported as a warning on stderr and exits nonzero. During
+  directory fan-out, an invalid or incompatible directory is skipped and
+  reported in `warnings`/`coverage` while other directories can still succeed.
 - An error response is validated against `contracts/schemas/error-response`
   and printed as `Error: <errorCode> (HTTP <status>): <message>` -- no stack
   trace, no raw JSON dump (unless `--json` is set, in which case the raw
@@ -444,9 +461,11 @@ and is `null` for the other verdicts.
 - With `--verify`, every result is checked against its brand domain's
   published catalog (exact structural match) and annotated with a
   `verification` object (`verified`, `mismatch`, `no_match`, `unreachable`,
-  `invalid`, `malformed`). The exit code then reflects the worst verdict on
-  the page: `mismatch` exits `6`, `no_match` exits `5`, and the inconclusive
-  verdicts (`unreachable`, `invalid`, `malformed`) exit `1`. Results are
+  `invalid`, `malformed`). For an explicit `--target`, the exit code reflects
+  the worst verdict on the page: `mismatch` exits `6`, `no_match` exits `5`,
+  and the inconclusive verdicts (`unreachable`, `invalid`, `malformed`) exit
+  `1`. Directory search instead preserves the search exit status and annotates
+  candidates with `verified`, another verdict, or `not_checked`. Results are
   always printed, whatever the exit code.
 
 ## Updates
@@ -516,9 +535,11 @@ exists only while an install is running.
 Codes `0`, `1`, `2`, `4` and `64` are shared with `osd verify` (verify never
 exits `3`: an unsupported local contract version is a usage error, `64`),
 which adds verdict codes `5` and `6` (see the verify table above for the full
-verdict semantics). With `osd search --verify`, the worst per-result verdict
-maps onto these same codes (`mismatch` → `6`, `no_match` → `5`, inconclusive
-verdicts → `1`); the annotated results are still printed.
+verdict semantics). With explicit-target `osd search --verify`, the worst
+per-result verdict maps onto these same codes (`mismatch` → `6`, `no_match` →
+`5`, inconclusive verdicts → `1`); the annotated results are still printed.
+Directory `osd search --verify` keeps the search status and uses per-candidate
+verdicts, including `not_checked` when the verification deadline expires.
 
 | Code | Meaning |
 | --- | --- |
@@ -527,8 +548,8 @@ verdicts → `1`); the annotated results are still printed.
 | `2` | The target rejected the request as invalid (`INVALID_ARGUMENT`, HTTP 400). For `osd verify`: the candidate input was invalid. |
 | `3` | The target does not support the requested contract version (`UNSUPPORTED_CONTRACT_VERSION`, HTTP 406). |
 | `4` | The CLI could not reach the target at all (DNS, connection refused, timeout, etc.). For `osd verify`: verdict `unreachable` -- inconclusive, safe to retry. For `osd update`: the npm registry could not be queried. |
-| `5` | `osd verify` verdict `no_match`: no catalog entry shares the candidate's identifier. For `osd search --verify`: the worst verdict on the page was `no_match`. |
-| `6` | `osd verify` verdict `mismatch`: the brand's entry for this identifier differs structurally. For `osd search --verify`: the worst verdict on the page was `mismatch`. |
+| `5` | `osd verify` verdict `no_match`: no catalog entry shares the candidate's identifier. For explicit-target `osd search --verify`: the worst verdict on the page was `no_match`. |
+| `6` | `osd verify` verdict `mismatch`: the brand's entry for this identifier differs structurally. For explicit-target `osd search --verify`: the worst verdict on the page was `mismatch`. |
 | `64` | The command-line arguments themselves were invalid. |
 
 ## Development

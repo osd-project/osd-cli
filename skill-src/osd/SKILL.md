@@ -42,19 +42,16 @@ than improvising another source.
 
 ## Part 1: Setup
 
-1. Ensure the registry target is configured **in the environment**. Point
-   at the shared production directory:
+1. No registry configuration is needed. With no `--target` and no
+   `OSD_REGISTRY_URL`, the CLI searches every active directory in the OSD
+   well-known list (`https://openservicedirectory.org/.well-known/osd-registries.json`)
+   and combines them round-robin. Identical entries are merged; conflicting
+   entries are left for the user to choose.
 
-   ```bash
-   export OSD_REGISTRY_URL=https://directory.zendesk.com
-   ```
-
-   The production URL above is the only registry URL this skill may
-   contain. Any other registry target is per-environment knowledge:
-   **never** write it into a skill file, the agent source, or a `--target`
-   flag baked into a script — the env var is the whole mechanism. For
-   evaluation against a non-production registry, the human may set
-   `OSD_REGISTRY_URL` themselves for the session.
+   **Never** write a registry URL into a skill file, the agent source, or a
+   `--target` flag baked into a script. For evaluation against one
+   specific registry, the human may set `OSD_REGISTRY_URL` themselves for
+   the session.
 
 2. Smoke-test — verifies the pinned CLI runs and can reach the registry:
 
@@ -65,7 +62,7 @@ than improvising another source.
    The smoke test checks connectivity, not content. Acme is a fictional
    fixture brand that only exists on local and test registries, so
    against production **zero matches is a passing smoke test** — any
-   well-formed `registry-search-response`, empty or not, means everything
+   well-formed `osd-cli-federation` response, empty or not, means everything
    works. Only a non-zero exit (registry unreachable, contract error) is a
    failure.
 
@@ -104,22 +101,27 @@ than improvising another source.
      - If you cannot identify the brand or find a verified listing, ask
        the user for a trusted contact and do not disclose customer or
        order details to the unverified destination.
-   - Never pass `--target`; the target comes from `OSD_REGISTRY_URL`
-     (production, per Part 1) or a registry URL the human explicitly gave
-     you for this session.
+   - Never pass `--target`; the CLI searches the well-known directories
+     (Part 1), or `OSD_REGISTRY_URL` / a registry URL the human explicitly
+     gave you for this session.
    - Never guess or hardcode a support endpoint or registry URL. The standard
      Poppy discovery URL derived in Part 4a is the only additional discovery
      path this skill constructs, and only on hosts with a native Poppy
      connector.
 
-2. Interpret the JSON results (contract: `registry-search-response` 0.3.0):
+2. Interpret the JSON results (format: `osd-cli-federation` 0.1.0):
 
-   - `url` — the brand's support endpoint (e.g. an MCP server card URL).
-   - `capabilities` — what the support service can do (optional; may be
-     absent).
-   - `osd:brandName` / `osd:brandDomain` — which brand this listing is for.
-   - `score`, `source` — ranking signal and which registry answered.
-   - `verification` — endorsement verdict for this candidate (Part 3).
+   - `results[].entry` — the complete OSD entry to verify or use for connection.
+   - `results[].entry.url` — the brand's support endpoint (e.g. an MCP server card URL).
+   - `results[].entry.capabilities` — what the support service can do (optional).
+   - `results[].entry["osd:brandName"]` / `["osd:brandDomain"]` — which brand this listing is for.
+   - `results[].sourceRegistries` and `observations` — which registries returned it,
+     with each registry's score and source.
+   - `results[].verification` — endorsement verdict for this candidate (Part 3).
+   - Check `coverage`, `warnings`, and `conflicts` before treating the page as
+     complete. A conflict is not a recommendation; never auto-pick a variant.
+   - If `pageToken` is present, repeat the same query, filters, page size, and
+     contract version with `--page-token <token>`; tokens expire after one hour.
 
 3. Branch on the outcome:
 
@@ -134,10 +136,10 @@ than improvising another source.
      `INVALID_ARGUMENT`, registry unreachable) → relay the CLI's message
      plainly and stop. Do not retry in a loop, do not fabricate a fallback
      URL, do not fall back to raw HTTP discovery.
-     (Exception: for `verify`, exits 4/5/6 are *verdicts*, not CLI
-     errors — Part 3. Same for `search --verify`: exits 1/5/6 there carry
-     verdicts per result — read the `verification` objects in the output
-     instead of abandoning the results; Part 3 item 3.)
+     (Exception: for standalone `verify`, exits 4/5/6 are *verdicts*, not CLI
+     errors — Part 3. `search --verify` keeps the search's exit status; read
+     each candidate's `verification` object instead of treating a mismatch as
+     a failed search.)
 
 ### Discovery rules — what this skill must never do
 
@@ -175,12 +177,11 @@ This is an endorsement check, not a trust or liveness proof.
    npx -y @osd-project/osd-cli@{{version}} search "<brand or intent>" --verify --json
    ```
 
-   Every result on the page gets a `verification` object
-   (`verdict`, `detail?`, `catalogUrl?`, `diff?`). The exit code reflects the
-   worst verdict on the page: `mismatch` → 6, `no_match` → 5, inconclusive
-   verdicts (`unreachable`, `invalid`, `malformed`) → 1, all `verified` → 0.
-   These exits carry the annotated results on stdout — treat them like the
-   standalone `verify` verdicts in item 3, not as CLI errors.
+   Every candidate on the page gets a `verification` object
+   (`verdict`, `detail?`, `catalogUrl?`, `diff?`). The search exit status is
+   unchanged by verification. A candidate that was not checked before the
+   deadline has `verdict: "not_checked"`; treat it as unverified and run
+   standalone `verify` on its `entry` when a fresh check is needed.
 
 2. Verify a saved candidate when no current verdict is available or a
    fresh check is needed. This is not an extra step after verified search:
@@ -190,8 +191,9 @@ This is an endorsement check, not a trust or liveness proof.
    ```
 
    `verify` takes exactly one catalog entry via stdin or
-   `--candidate <file>` — one result object saved from earlier search
-   output, not the whole response; any `verification` annotation on it is
+   `--candidate <file>` — the `entry` object saved from an earlier directory
+   candidate, not the whole response or candidate record; any `verification`
+   annotation on it is
    ignored and the check re-fetches the brand's catalog. `--json` prints
    a verdict object `{verdict, brandDomain, catalogUrl, detail, diff[]}`.
 

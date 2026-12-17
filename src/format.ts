@@ -1,12 +1,13 @@
 import { renderDiffValue } from "./verify.js";
 import type { DiffEntry, VerifyOutcome } from "./verify.js";
+import type { FederationCandidate, FederationResponse } from "./federation.js";
 
 /**
  * Per-result verification annotation, attached by `search --verify` (and
  * stripped by the comparator if the result is later re-verified).
  */
 export interface VerificationAnnotation {
-  verdict: "verified" | "mismatch" | "no_match" | "unreachable" | "invalid" | "malformed";
+  verdict: "verified" | "mismatch" | "no_match" | "unreachable" | "invalid" | "malformed" | "not_checked";
   detail?: string;
   catalogUrl?: string;
   diff?: DiffEntry[];
@@ -93,6 +94,40 @@ export function formatHumanSearchResponse(response: SearchResponse): string {
     lines.push(`Next page token: ${response.pageToken}`);
   }
 
+  return lines.join("\n");
+}
+
+/** Human view of the combined directory response, including partial coverage. */
+export function formatHumanFederationResponse(response: FederationResponse): string {
+  const lines: string[] = [];
+  const render = (candidate: FederationCandidate, label: string): void => {
+    const entry = candidate.entry;
+    lines.push("");
+    lines.push(`  ${String(entry.displayName ?? candidate.candidateId)} (${String(entry.identifier ?? "no identifier")})${label}`);
+    lines.push(`    candidate:    ${candidate.candidateId}`);
+    lines.push(`    registries:   ${candidate.sourceRegistries.join(", ")}`);
+    for (const observation of candidate.observations) {
+      lines.push(`    source:       ${observation.registry} score=${observation.score} (${observation.source})`);
+    }
+    if (entry.url) lines.push(`    url:          ${String(entry.url)}`);
+    if (candidate.verification) {
+      lines.push(`    verification: ${candidate.verification.verdict}`);
+      if (candidate.verification.detail) lines.push(`      detail: ${candidate.verification.detail}`);
+    }
+  };
+  lines.push(`${response.results.length} result(s):`);
+  for (const candidate of response.results) render(candidate, "");
+  if (response.updates.length) {
+    lines.push("", `${response.updates.length} update(s):`);
+    for (const candidate of response.updates) render(candidate, " [update]");
+  }
+  if (response.conflicts.length) {
+    lines.push("", `${response.conflicts.length} conflict(s):`);
+    for (const conflict of response.conflicts) lines.push(`  ${conflict.identifier}: ${conflict.candidateIds.join(", ")}`);
+  }
+  lines.push("", `Coverage: ${response.coverage.succeeded}/${response.coverage.total} registries succeeded; ${response.coverage.failed} failed; ${response.coverage.skipped} skipped.`);
+  if (response.warnings.length) lines.push("Warnings: " + response.warnings.join(" | "));
+  if (response.pageToken) lines.push(`Next page token: ${response.pageToken}`);
   return lines.join("\n");
 }
 

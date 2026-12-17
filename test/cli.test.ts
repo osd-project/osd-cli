@@ -7,10 +7,16 @@ import path from "node:path";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const cliEntry = path.resolve(here, "..", "dist", "index.js");
 
-function runCli(args: string[], timeoutMs = 15000): { status: number | null; stderr: string; stdout: string } {
-  const env = { ...process.env };
+function runCli(
+  args: string[],
+  timeoutMs = 15000,
+  extraEnv: Record<string, string> = {},
+): { status: number | null; stderr: string; stdout: string } {
+  const env: Record<string, string | undefined> = { ...process.env };
   delete env.OSD_REGISTRY_URL;
   delete env.OSD_ALLOW_PRIVATE;
+  delete env.OSD_WELL_KNOWN_URL;
+  Object.assign(env, extraEnv);
   const result = spawnSync(process.execPath, [cliEntry, ...args], {
     encoding: "utf8",
     env,
@@ -36,15 +42,13 @@ describe("CLI parse-time exit codes", () => {
       env: { ...process.env, OSD_REGISTRY_URL: "" },
     });
     expect(result.status).toBe(64);
-    expect(result.stderr).toContain("--target is required");
+    expect(result.stderr).toContain("--target must not be empty");
   });
 
-  it("uses the built-in production directory as the default target when --target and OSD_REGISTRY_URL are both unset", () => {
-    // No network call: Commander renders option defaults in --help, so we
-    // confirm the production URL is registered as the default there.
+  it("documents that search queries every well-known directory unless --target is given", () => {
     const { status, stdout } = runCli(["search", "--help"]);
     expect(status).toBe(0);
-    expect(stdout).toContain("https://directory.zendesk.com");
+    expect(stdout.replace(/\s+/g, " ")).toContain("every well-known directory");
   });
 
   it("defaults --contract-version to 0.3.0, the version the production directory serves", () => {
@@ -194,8 +198,10 @@ describe("CLI verify exit codes", () => {
 // The fixture registry runs as its OWN process (test/fixture-registry.mjs):
 // the tests drive the CLI with spawnSync, which blocks this process's event
 // loop, so an in-process server could never answer (self-deadlock).
-async function startFixtureRegistry(): Promise<{ registry: ReturnType<typeof spawn>; baseUrl: string }> {
-  const registry = spawn(process.execPath, [path.resolve(here, "fixture-registry.mjs")], {
+async function startFixtureRegistry(
+  script = "fixture-registry.mjs",
+): Promise<{ registry: ReturnType<typeof spawn>; baseUrl: string }> {
+  const registry = spawn(process.execPath, [path.resolve(here, script)], {
     stdio: ["ignore", "pipe", "inherit"],
   });
   try {
@@ -207,7 +213,7 @@ async function startFixtureRegistry(): Promise<{ registry: ReturnType<typeof spa
         const match = buffer.match(/READY (\d+)/);
         if (match) {
           clearTimeout(timer);
-          resolve(`http://127.0.0.1:${match[1]}`);
+          resolve(`${script === "fixture-directories.mjs" ? "https" : "http"}://127.0.0.1:${match[1]}`);
         }
       });
       registry.on("exit", () => {
@@ -234,11 +240,20 @@ describe("CLI search --verify", () => {
     registry.kill();
   });
 
+  it("requires --allow-local-registry for an explicit loopback target", () => {
+    const refused = runCli(["search", "nope", "--target", baseUrl]);
+    expect(refused.status).toBe(4);
+    expect(refused.stderr).toContain("--allow-local-registry");
+    const allowed = runCli(["search", "nope", "--target", baseUrl, "--allow-local-registry", "--json"]);
+    expect(allowed.status).toBe(0);
+    expect(JSON.parse(allowed.stdout).results).toHaveLength(1);
+  });
+
   it(
-    "exits 1 with per-result verdict annotations when verification fails (V8)",
+    "keeps explicit-target verification exit codes for per-result verdicts (V8)",
     () => {
-      const { status, stdout } = runCli(["search", "nope", "--target", baseUrl, "--verify"]);
-      // unreachable is one of the inconclusive verdicts: GeneralError.
+      const { status, stdout } = runCli(["search", "nope", "--target", baseUrl, "--allow-local-registry", "--verify"]);
+      // Explicit targets retain the established verification exit mapping.
       expect(status).toBe(1);
       expect(stdout).toContain("1 result(s):");
       expect(stdout).toContain("verification: unreachable");
@@ -249,7 +264,7 @@ describe("CLI search --verify", () => {
   it(
     "--json carries the per-result verification object",
     () => {
-      const { status, stdout } = runCli(["search", "nope", "--target", baseUrl, "--verify", "--json"]);
+      const { status, stdout } = runCli(["search", "nope", "--target", baseUrl, "--allow-local-registry", "--verify", "--json"]);
       expect(status).toBe(1);
       const response = JSON.parse(stdout);
       expect(response.results[0].verification.verdict).toBe("unreachable");
@@ -257,6 +272,81 @@ describe("CLI search --verify", () => {
     },
     20000,
   );
+});
+
+// Default path (no --target): the well-known list and fan-out wiring in
+// src/index.ts. Loopback fixtures need OSD_ALLOW_PRIVATE, exactly as a user
+// testing against a local list would.
+describe("CLI default path over the well-known list", () => {
+  let registry: ReturnType<typeof spawn>;
+  let baseUrl: string;
+  const env = () => ({ OSD_WELL_KNOWN_URL: `${baseUrl}/list.json`, OSD_ALLOW_PRIVATE: "1", NODE_TLS_REJECT_UNAUTHORIZED: "0" });
+  const unreachableList = { OSD_WELL_KNOWN_URL: "http://127.0.0.1:1/list.json", OSD_ALLOW_PRIVATE: "1" };
+
+  beforeAll(async () => {
+    ({ registry, baseUrl } = await startFixtureRegistry("fixture-directories.mjs"));
+  });
+
+  afterAll(() => {
+    registry.kill();
+  });
+
+  it("searches usable directories and reports a malformed directory without failing the search", () => {
+    const { status, stdout, stderr } = runCli(["search", "nope", "--json"], 15000, env());
+    expect(status).toBe(0);
+    const response = JSON.parse(stdout);
+    expect(response.format).toBe("osd-cli-federation");
+    expect(response.results[0].entry.url).toBe("https://nonexistent.invalid/api/mcp/server-card");
+    expect(response.results[0].sourceRegistries).toEqual(["good"]);
+    expect(response.coverage).toMatchObject({ total: 2, succeeded: 1, failed: 1 });
+    expect(stderr).toContain(`${baseUrl}/bad/query: response did not validate`);
+    expect(stderr).not.toContain("/never");
+  });
+
+  it("refuses a loopback list unless private addresses are allowed (exit 4)", () => {
+    const { status, stderr } = runCli(["search", "nope"], 15000, { OSD_WELL_KNOWN_URL: `${baseUrl}/list.json` });
+    expect(status).toBe(4);
+    expect(stderr).toContain("use --target");
+  });
+
+  it("exits 4 with a --target hint when the list can't be loaded", () => {
+    const { status, stderr } = runCli(["search", "nope"], 15000, unreachableList);
+    expect(status).toBe(4);
+    expect(stderr).toContain("use --target to pick a directory");
+  });
+
+  it("keeps a bad --contract-version a usage error (64) without touching the list", () => {
+    const { status, stderr } = runCli(["search", "nope", "--contract-version", "9.9.9"], 15000, unreachableList);
+    expect(status).toBe(64);
+    expect(stderr).toContain("unsupported local contract version");
+  });
+
+  it("rejects an invalid directory pagination token with exit 64", () => {
+    const { status, stderr } = runCli(["search", "nope", "--page-token", "abc"], 15000, env());
+    expect(status).toBe(64);
+    expect(stderr).toContain("pagination token");
+  });
+
+  it("forwards an opaque osdf1.* page token unchanged to an explicit registry target", () => {
+    const token = "osdf1.abcdefghijklmnopqrstuvwxyz";
+    const { status, stdout } = runCli(
+      ["search", "nope", "--target", `${baseUrl}/good`, "--allow-local-registry", "--page-token", token, "--json"],
+      15000,
+      env(),
+    );
+    expect(status).toBe(0);
+    expect(JSON.parse(stdout).pageToken).toBe(token);
+  });
+
+  it("mcp --verify refuses a target no directory lists (exit 5)", () => {
+    const { status, stderr } = runCli(
+      ["mcp", "https://unlisted.invalid/server-card", "--verify", "--resolve-only"],
+      15000,
+      env(),
+    );
+    expect(status).toBe(5);
+    expect(stderr).toContain("not listed in the directory");
+  });
 });
 
 describe("CLI mcp command", () => {
@@ -333,7 +423,7 @@ describe("CLI mcp command", () => {
   });
 
   it("with --verify, refuses a target the directory does not list, without prompting", () => {
-    const { status, stderr } = runCli(["mcp", "https://unlisted.example.com/mcp", "--target", baseUrl, "--verify"]);
+    const { status, stderr } = runCli(["mcp", "https://unlisted.example.com/mcp", "--target", baseUrl, "--allow-local-registry", "--verify"]);
     expect(status).toBe(5);
     expect(stderr).toContain("not listed in the directory");
     expect(stderr).not.toContain("Connect to this unverified target anyway");
@@ -341,7 +431,7 @@ describe("CLI mcp command", () => {
 
   it("with --verify, refuses a target that is not a URL as simply not listed", () => {
     // The gate runs before URL validation: a non-URL can never be listed.
-    const { status, stderr } = runCli(["mcp", "not a url", "--target", baseUrl, "--verify"]);
+    const { status, stderr } = runCli(["mcp", "not a url", "--target", baseUrl, "--allow-local-registry", "--verify"]);
     expect(status).toBe(5);
     expect(stderr).toContain("not listed in the directory");
   });
@@ -352,7 +442,7 @@ describe("CLI mcp command", () => {
       // The fixture registry lists this exact url, but its brand domain
       // cannot resolve, so the listing cannot be verified.
       const { status, stderr } = runCli(
-        ["mcp", "https://nonexistent.invalid/api/mcp/server-card", "--target", baseUrl, "--verify"],
+        ["mcp", "https://nonexistent.invalid/api/mcp/server-card", "--target", baseUrl, "--allow-local-registry", "--verify"],
         20000, // DNS failure on nonexistent.invalid can be slow
       );
       expect(status).toBe(4);
@@ -371,6 +461,7 @@ describe("CLI mcp command", () => {
       "https://unlisted.example.com/mcp",
       "--target",
       baseUrl,
+      "--allow-local-registry",
       "--verify",
       "--resolve-only",
       "--json",

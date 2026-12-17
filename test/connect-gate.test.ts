@@ -52,7 +52,12 @@ function stubStack(searchResults: unknown[] | Response, catalog: unknown = CATAL
   return fetchMock;
 }
 
-const OPTIONS = { registry: REGISTRY, contractVersion: CONTRACT_VERSION, lookup: PUBLIC_LOOKUP };
+const OPTIONS = {
+  registry: REGISTRY,
+  contractVersion: CONTRACT_VERSION,
+  lookup: PUBLIC_LOOKUP,
+  fetchFn: (input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init),
+};
 
 describe("checkTargetVerified", () => {
   afterEach(() => {
@@ -76,6 +81,34 @@ describe("checkTargetVerified", () => {
     // The gate must be satisfied by THIS directory's curation, never a
     // federated peer's.
     expect(body.federation).toBe("none");
+  });
+
+  it("strict well-known mode refuses a mismatched response version before brand verification", async () => {
+    const fetchMock = stubStack(jsonResponse(200, { results: [CANDIDATE] }, { "OSD-Contract-Version": "9.9.9" }));
+    const gate = await checkTargetVerified(TARGET, { ...OPTIONS, strict: true });
+    expect(gate).toMatchObject({ kind: "refused", exitCode: ExitCode.GeneralError });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("strict well-known mode refuses schema-invalid success responses", async () => {
+    const fetchMock = stubStack([{ score: 1, junk: true }]);
+    const gate = await checkTargetVerified(TARGET, { ...OPTIONS, strict: true });
+    expect(gate).toMatchObject({ kind: "refused", exitCode: ExitCode.GeneralError });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("strict well-known mode refuses a missing response version before brand verification", async () => {
+    const fetchMock = stubStack(jsonResponse(200, { results: [CANDIDATE] }));
+    const gate = await checkTargetVerified(TARGET, { ...OPTIONS, strict: true });
+    expect(gate).toMatchObject({ kind: "refused", exitCode: ExitCode.GeneralError });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps explicit-target verification lenient about a missing response version", async () => {
+    const fetchMock = stubStack(jsonResponse(200, { results: [CANDIDATE] }));
+    const gate = await checkTargetVerified(TARGET, OPTIONS);
+    expect(gate.kind).toBe("verified");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("refuses when the single listing's url is not the exact target (never verify X and connect to Y)", async () => {

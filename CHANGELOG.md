@@ -18,6 +18,52 @@ Earlier versions were distributed privately as `@zendesk/osd-cli`. From the firs
   unverified, send nothing to it, and use the verified channel instead; and ask
   the user for a trusted contact when the brand cannot be verified.
 
+## 0.9.0
+
+### Changed
+
+- `osd search` without `--target` or `OSD_REGISTRY_URL` now queries every
+  `active` directory in `https://openservicedirectory.org/.well-known/osd-registries.json`
+  in parallel and combines them round-robin, instead of only
+  `https://directory.zendesk.com`. Requests go to each listed
+  `searchEndpoint` as-is with `federation: "none"`; identical entries merge,
+  while different entries with one identifier are reported as conflicts.
+- A directory is skipped with a warning when it fails, takes longer than 10
+  seconds, returns a response that does not validate, or answers in another
+  contract version. If every directory is skipped, the failure maps to the
+  specified exit status (3 for version rejection, 4 for connectivity, 1 for
+  mixed or other failures).
+- List entries that are not HTTP(S) URLs, or that point at private, loopback
+  or link-local addresses, are skipped with a warning. Allow private
+  addresses with `--allow-private-addresses` or `OSD_ALLOW_PRIVATE=1`, for
+  example to test against a local list.
+- `osd mcp --verify` without `--target` checks every well-known directory in
+  parallel and accepts the target if any of them lists and brand-verifies it.
+  It prints which directory vouched. If none do, it reports a directory's
+  real verdict (not listed, mismatch) in preference to an unreachable one.
+- If the well-known list can't be loaded, both commands exit 4 (unreachable) and suggest
+  `--target`. There is no built-in fallback directory. An unsupported
+  `--contract-version` is still a usage error (64), checked before the list
+  is fetched.
+- Directory search supports opaque one-hour `--page-token` continuations,
+  20-new-candidate pages, and `updates` for sources or conflicts discovered on
+  later pages. Tokens are bound to the query, filters, page size, contract
+  version, and directory revision. Explicit `--target` retains registry
+  pagination and raw registry JSON output.
+- Directory `--json` output uses the `osd-cli-federation` 0.1.0 envelope with
+  candidate IDs, complete entries, source registries, per-registry score/source
+  observations, coverage, warnings, conflicts, and updates. `search --verify`
+  annotates candidates without changing a successful search's exit status;
+  checks that exceed the 10-second verification deadline are `not_checked`.
+- `--allow-local-registry` permits an explicitly selected HTTP or HTTPS
+  loopback registry. Directory list and search redirects are refused.
+- `OSD_WELL_KNOWN_URL` overrides the well-known list URL (for testing).
+- The bundled skill no longer tells agents to set `OSD_REGISTRY_URL`.
+
+### Added
+
+- The `osd-directories` 0.1.0 schema used to validate the well-known list.
+
 ## 0.8.3
 
 First public release. The package is now published on npm as `@osd-project/osd-cli` (earlier versions: `@zendesk/osd-cli`).
