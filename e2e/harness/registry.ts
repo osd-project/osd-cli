@@ -74,7 +74,7 @@ export async function startRegistry(tls: TlsMaterial, listings: Listing[]): Prom
       .filter(({ score }) => score > 0)
       .sort((a, b) => b.score - a.score)
       .map(({ listing, score }) => ({
-        "@context": { osd: "https://opensupport.directory/ns#" },
+        "@context": { osd: "https://openservicedirectory.org/ns#" },
         ...listing,
         score,
         source,

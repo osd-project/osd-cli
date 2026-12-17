@@ -4,7 +4,7 @@
   "type": "application/mcp-server-card+json",
   "url": "https://support.example.com/.well-known/mcp-server-card.json",
   "description": "Customer support entry for Example.",
-  "@context": { "osd": "https://opensupport.directory/ns#" },
+  "@context": { "osd": "https://openservicedirectory.org/ns#" },
   "osd:brandName": "Example",
   "osd:brandDomain": "example.com",
   "representativeQueries": ["How can I reset my password?", "Where can I find my latest invoice?"],

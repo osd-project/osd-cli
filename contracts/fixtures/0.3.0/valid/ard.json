@@ -5,7 +5,7 @@
       "displayName": "Example Support Assistant",
       "type": "application/mcp-server-card+json",
       "url": "https://support.example.com/api/mcp/server-card",
-      "@context": { "osd": "https://opensupport.directory/ns#" },
+      "@context": { "osd": "https://openservicedirectory.org/ns#" },
       "osd:brandName": "Example",
       "osd:brandDomain": "example.com",
       "representativeQueries": [

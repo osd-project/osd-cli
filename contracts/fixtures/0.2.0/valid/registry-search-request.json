@@ -1,7 +1,7 @@
 {
   "query": {
     "text": "I need help with an Example invoice",
-    "@context": { "osd": "https://opensupport.directory/ns#" },
+    "@context": { "osd": "https://openservicedirectory.org/ns#" },
     "filter": { "osd:brandDomain": "example.com" }
   },
   "federation": "none",

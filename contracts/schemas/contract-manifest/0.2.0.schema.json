@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://osd.dev/schemas/contract-manifest/0.2.0.schema.json",
+  "$id": "https://openservicedirectory.org/schemas/contract-manifest/0.2.0.schema.json",
   "title": "OSD contract manifest",
   "description": "Machine-readable identity of an immutable OSD contract set and its upstream ARD baseline.",
   "type": "object",
