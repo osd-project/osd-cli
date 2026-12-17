@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Ajv from "ajv";
+import { parse as parseYaml } from "yaml";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const cliEntry = path.resolve(here, "..", "dist", "index.js");
@@ -278,5 +279,38 @@ describe("osd --help-json", () => {
     expect(install).toBeDefined();
     expect(install?.options.map((option) => option.flags)).toContain("--dir <path>");
     expect(install?.options.map((option) => option.flags)).toContain("--print");
+  });
+});
+
+describe("bundled skill: support links found in emails", () => {
+  const skill = readFileSync(bundledSkill, "utf8");
+  const frontmatterBlock = skill.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/)?.[1];
+
+  it("has valid YAML frontmatter, selects the skill for emailed links, and stays within the 1024-character description limit", () => {
+    expect(frontmatterBlock).toBeDefined();
+    const frontmatter = parseYaml(frontmatterBlock as string) as {
+      name: string;
+      description: string;
+      compatibility: string;
+      license: string;
+      metadata: { version: string; source: string };
+    };
+    expect(frontmatter.name).toBe("osd");
+    expect(frontmatter.metadata.version).toBe(pkgVersion);
+    expect(frontmatter.metadata.source).toBe("npm:@osd-project/osd-cli");
+
+    // The description decides whether the skill is opened at all, so the
+    // trigger must live there rather than only in the body.
+    expect(frontmatter.description).toMatch(/email or message/);
+    expect(frontmatter.description).toMatch(/before following the link or sharing customer or order details/);
+    expect(frontmatter.description.length).toBeLessThanOrEqual(1024);
+  });
+
+  it("tells the assistant what to do for a matching link, differing or non-URL contact address, and unidentified brand", () => {
+    const body = skill.replace(/\s+/g, " ");
+    expect(body).toContain("If the emailed destination is a link that matches the verified listing's `url`, use that channel.");
+    expect(body).toContain("cannot be compared against `url`");
+    expect(body).toContain("treat it as unverified: send nothing to the emailed destination and use the verified channel instead");
+    expect(body).toContain("ask the user for a trusted contact and do not disclose customer or order details");
   });
 });
