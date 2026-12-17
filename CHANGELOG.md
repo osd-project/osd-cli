@@ -4,7 +4,7 @@ All notable changes to `@osd-project/osd-cli` are documented here.
 
 Earlier versions were distributed privately as `@zendesk/osd-cli`. From the first public release the package is published on npm as `@osd-project/osd-cli`.
 
-## Unreleased
+## 0.9.1
 
 ### Changed
 

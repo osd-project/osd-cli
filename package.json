@@ -1,6 +1,6 @@
 {
   "name": "@osd-project/osd-cli",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Search OSD registries, verify candidates, and use discovered MCP endpoints.",
   "license": "Apache-2.0",
   "type": "module",
